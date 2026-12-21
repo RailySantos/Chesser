@@ -71,11 +71,16 @@ function tick(): void {
       }
       if (l > 0) app.RD[c] = 0;
 
-      if (S.status === 'play' && !promoPaused && l <= 0 && app.Q[c]) {
-        const q = app.Q[c];
-        if (q && (S.rec[q.from] || 0) <= now) {
-          app.Q[c] = null;
-          execMove(c, q.from, q.to, q.promo || 'Q', true);
+      if (S.status === 'play' && !promoPaused && l <= 0 && app.Q[c].length > 0) {
+        const next = app.Q[c][0];
+        if (next && (S.rec[next.from] || 0) <= now) {
+          app.Q[c].shift();
+          const ok = execMove(c, next.from, next.to, next.promo || 'Q', true);
+          // If the head premove became illegal on the updated board, cancel all dependent premoves!
+          if (!ok && app.Q[c].length > 0) {
+            app.Q[c] = [];
+            render();
+          }
         }
       }
     }
@@ -402,7 +407,7 @@ function bindGlobalEvents(): void {
       }
       if (app.S && !app.PENDING_PROMO) {
         for (const c of ['w', 'b'] as const) {
-          if (app.Q[c]) cancelPremove(c);
+          if (app.Q[c].length) cancelPremove(c);
         }
         app.S.sel.w = null;
         app.S.sel.b = null;

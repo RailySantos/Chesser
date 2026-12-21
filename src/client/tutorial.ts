@@ -165,11 +165,11 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = [
         [{ r1: 3, c1: 1, r2: 1, c2: 2, color: '#68b8ff', dashed: true }]
       ),
     points: [
-      'Click or drag a legal move during cooldown or recovery to queue it.',
-      'A <b>blue dashed arrow</b> shows the lined-up premove.',
-      'It fires automatically the instant your cooldown and recovery end.',
+      'Chain up to <b>5 premoves</b> in a row while on cooldown or recovering.',
+      'A faded <b>ghost piece</b> with a number (<b>1, 2, 3…</b>) marks where it will land.',
+      'Each premove fires automatically when ready — illegal ones cancel safely.',
     ],
-    tip: 'Right-click, press Esc, or click your queued square to cancel.',
+    tip: 'Right-click, press Esc, or click your queued square to clear the queue.',
   },
   {
     short: 'Threats',

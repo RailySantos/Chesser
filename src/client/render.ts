@@ -3,6 +3,7 @@ import { F, NM, type Color, type PieceType } from '../shared/types';
 import { analyzeBoard, calcMaterial } from './analysis';
 import { sfx } from './audio';
 import { avSvg, getAvatarDef, pc } from './data';
+import { projectQueue } from './premove';
 import { app, $, canInteractSide, cardElFor, escHtml } from './state';
 import type { MaterialBalance } from './types';
 
@@ -15,28 +16,32 @@ export function sqCenter(i: number): [number, number] {
 
 export function renderPremoveOverlay(): void {
   const svg = $('board-overlay');
-  if (!svg || !app.S) return;
+  const S = app.S;
+  if (!svg || !S) return;
 
   let out =
-    '<defs><marker id="pre-arrow" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#68b8ff"/></marker></defs>';
+    '<defs><marker id="pre-arrow" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4.8" markerHeight="4.8" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#68b8ff"/></marker></defs>';
 
   for (const c of ['w', 'b'] as const) {
-    const q = app.Q[c];
-    if (!q) continue;
-    const [x1, y1] = sqCenter(q.from);
-    const [x2, y2] = sqCenter(q.to);
-    const dx = x2 - x1;
-    const dy = y2 - y1;
-    const len = Math.hypot(dx, dy) || 1;
-    const ux = dx / len;
-    const uy = dy / len;
-    const sx = x1 + ux * 24;
-    const sy = y1 + uy * 24;
-    const ex = x2 - ux * 22;
-    const ey = y2 - uy * 22;
-    out += `<line x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" stroke="#1b3a5c" stroke-width="16" stroke-linecap="round" opacity=".55"/>`;
-    out += `<line x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" stroke="#68b8ff" stroke-width="9" stroke-dasharray="16 10" stroke-linecap="round" marker-end="url(#pre-arrow)"/>`;
-    out += `<circle cx="${x1}" cy="${y1}" r="12" fill="#68b8ff" stroke="#1b3a5c" stroke-width="4"/>`;
+    const queue = app.Q[c];
+    if (!queue.length) continue;
+    const proj = projectQueue(S, c, queue);
+    for (const pm of proj.moves) {
+      const [x1, y1] = sqCenter(pm.from);
+      const [x2, y2] = sqCenter(pm.to);
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const len = Math.hypot(dx, dy) || 1;
+      const ux = dx / len;
+      const uy = dy / len;
+      const sx = x1 + ux * 20;
+      const sy = y1 + uy * 20;
+      const ex = x2 - ux * 26;
+      const ey = y2 - uy * 26;
+      out += `<line x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" stroke="#16304c" stroke-width="10" stroke-linecap="round" opacity=".35"/>`;
+      out += `<line x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" stroke="#68b8ff" stroke-width="5.5" stroke-dasharray="12 8" stroke-linecap="round" opacity=".78" marker-end="url(#pre-arrow)"/>`;
+      out += `<circle cx="${x1}" cy="${y1}" r="7" fill="#68b8ff" opacity=".8" stroke="#16304c" stroke-width="2.5"/>`;
+    }
   }
 
   svg.innerHTML = out;
@@ -239,8 +244,10 @@ export function renderPlayerCard(
       ? getAvatarDef(avId).name
       : 'Local Rival';
   const ratingBadge = isHumanMain && app.PROF.rating ? `<span>★ ${app.PROF.rating}</span>` : '';
-  const q = app.Q[c];
-  const preText = q ? `Queued ${sqnFrom(q.from)}→${sqnFrom(q.to)}` : '';
+  const queue = app.Q[c];
+  const preText = queue.length
+    ? `Queued (${queue.length}): ${sqnFrom(queue[0].from)}→${sqnFrom(queue[0].to)}${queue.length > 1 ? '…' : ''}`
+    : '';
 
   el.innerHTML = `
     <div class="card-head">
@@ -275,18 +282,30 @@ export function render(): void {
 
   for (const c of ['w', 'b'] as const) {
     const s = S.sel[c];
-    if (s !== null && (S.status !== 'play' || !S.b[s] || S.b[s]?.[0] !== c)) {
+    if (s === null) continue;
+    if (S.status !== 'play') {
+      S.sel[c] = null;
+      continue;
+    }
+    const proj = app.Q[c].length ? projectQueue(S, c, app.Q[c]).snap : S;
+    if (!proj.b[s] || proj.b[s]?.[0] !== c) {
       S.sel[c] = null;
     }
   }
+
+  const projs = {
+    w: projectQueue(S, 'w', app.Q.w),
+    b: projectQueue(S, 'b', app.Q.b),
+  };
 
   const T: Record<number, number> = {};
   if (app.OPT.legalInd) {
     for (const c of ['w', 'b'] as const) {
       const selSq = S.sel[c];
       if (selSq !== null) {
-        for (const m of legal(S, selSq)) {
-          T[m.to] = S.b[m.to] || (m.cap !== undefined && m.cap !== m.to) ? 2 : T[m.to] || 1;
+        const boardSnap = app.Q[c].length ? projs[c].snap : S;
+        for (const m of legal(boardSnap, selSq)) {
+          T[m.to] = boardSnap.b[m.to] || (m.cap !== undefined && m.cap !== m.to) ? 2 : T[m.to] || 1;
         }
       }
     }
@@ -310,11 +329,21 @@ export function render(): void {
     const recLeft = (S.rec[i] || 0) - now;
     if (recLeft > 0) k += ' rec';
     if (S.why === 'mate' && p && p[1] === 'K' && S.check[p[0] as Color]) k += ' mate';
-    if (app.Q.w?.from === i || app.Q.b?.from === i) k += ' qd-from';
-    if (app.Q.w?.to === i || app.Q.b?.to === i) k += ' qd-to';
 
-    if (S.status === 'play' && p) {
-      k += canInteractSide(p[0] as Color) ? ' can-grab' : ' no-grab';
+    const vacatedByW = projs.w.vacated.has(i);
+    const vacatedByB = projs.b.vacated.has(i);
+    const ghostW = projs.w.ghostAt.get(i);
+    const ghostB = projs.b.ghostAt.get(i);
+    const ghost = ghostW || ghostB;
+    if (vacatedByW || vacatedByB) k += ' qd-from';
+    if (ghost) k += ' qd-to';
+
+    const hasInteractPiece =
+      (p && canInteractSide(p[0] as Color)) ||
+      (ghostW && canInteractSide('w')) ||
+      (ghostB && canInteractSide('b'));
+    if (S.status === 'play' && (p || ghost)) {
+      k += hasInteractPiece ? ' can-grab' : ' no-grab';
     }
 
     let indHtml = '';
@@ -344,7 +373,14 @@ export function render(): void {
       recHtml = `<svg class="rec-ring" data-rec="${i}" viewBox="0 0 100 100"><circle class="bg" cx="50" cy="50" r="40"/><circle class="fg" cx="50" cy="50" r="40" stroke-dasharray="${dash}" stroke-dashoffset="${off.toFixed(1)}"/></svg>`;
     }
 
-    h += `<div class="${k}" data-i="${i}">${p ? `<span class="p ${p[0]}">${pc(p[1] as PieceType)}</span>` : ''}${recHtml}${indHtml}${f === (app.FLIP ? 7 : 0) ? `<em class="rk">${8 - r}</em>` : ''}${r === (app.FLIP ? 0 : 7) ? `<em class="fl">${F[f]}</em>` : ''}</div>`;
+    // Real piece dims subtly if its move is queued; projected ghost renders clearly at destination
+    const realCls = vacatedByW || vacatedByB ? ' vacated-piece' : '';
+    const realHtml = p ? `<span class="p ${p[0]}${realCls}">${pc(p[1] as PieceType)}</span>` : '';
+    const ghostHtml = ghost
+      ? `<span class="p ${ghost.piece[0]} pre-ghost">${pc(ghost.piece[1] as PieceType)}</span><span class="pre-num" title="Queued premove #${ghost.idx}">${ghost.idx}</span>`
+      : '';
+
+    h += `<div class="${k}" data-i="${i}">${realHtml}${ghostHtml}${recHtml}${indHtml}${f === (app.FLIP ? 7 : 0) ? `<em class="rk">${8 - r}</em>` : ''}${r === (app.FLIP ? 0 : 7) ? `<em class="fl">${F[f]}</em>` : ''}</div>`;
   }
 
   const bd = $('board');

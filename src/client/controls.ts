@@ -3,6 +3,7 @@ import type { Color, PromoPiece } from '../shared/types';
 import { aiPick } from './ai';
 import { AU, sfx } from './audio';
 import { openPromoPicker, showMatchSummary, updateMenuProfilePill } from './modals';
+import { MAX_PREMOVES, projectQueue } from './premove';
 import { fxMove, render } from './render';
 import { app, $, canInteractSide, cardElFor, say } from './state';
 import { saveStorage } from './storage';
@@ -20,7 +21,12 @@ export function queuePremove(
 ): void {
   const S = app.S;
   if (!S || S.status !== 'play') return;
-  app.Q[c] = { from, to, promo };
+  if (app.Q[c].length >= MAX_PREMOVES) {
+    sfx('deny', app.OPT.uiSfx);
+    say(`${app.P[c]}: max ${MAX_PREMOVES} premoves queued`);
+    return;
+  }
+  app.Q[c].push({ from, to, promo });
   S.sel[c] = null;
   sfx('premoveQueue', app.OPT.uiSfx);
   const now = performance.now();
@@ -31,18 +37,19 @@ export function queuePremove(
     void cardEl.offsetWidth;
     cardEl.classList.add('deny');
   }
+  const idx = app.Q[c].length;
   say(
-    `${app.P[c]}: premove queued (${sqn(from).toUpperCase()} → ${sqn(to).toUpperCase()}${waitMs > 0 ? ' · ' + (waitMs / 1000).toFixed(1) + 's' : ''})`
+    `${app.P[c]}: premove #${idx} queued (${sqn(from).toUpperCase()} → ${sqn(to).toUpperCase()}${waitMs > 0 ? ' · ' + (waitMs / 1000).toFixed(1) + 's' : ''})`
   );
   render();
 }
 
 export function cancelPremove(c: Color, silent = false): void {
-  if (!app.Q[c]) return;
-  app.Q[c] = null;
+  if (!app.Q[c].length) return;
+  app.Q[c] = [];
   if (!silent) {
     sfx('premoveCancel', app.OPT.uiSfx);
-    say(`${app.P[c]}: premove cancelled`);
+    say(`${app.P[c]}: premove queue cleared`);
   }
   render();
 }
@@ -80,17 +87,27 @@ export function attemptMove(c: Color, from: number, to: number): boolean {
   const now = performance.now();
   const onCd = now < S.ready[c];
   const onRec = (S.rec[from] || 0) > now;
+  const hasQueue = app.Q[c].length > 0;
+
+  if (onCd || onRec || hasQueue) {
+    const proj = projectQueue(S, c, app.Q[c]).snap;
+    const isProjLeg = legal(proj, from).some((m) => m.to === to);
+    if (!isProjLeg) {
+      sfx('returnSnap', app.OPT.uiSfx);
+      if (S.check[c] && !hasQueue) {
+        say(`${app.P[c]}: king is in check — block, capture, or move the king`);
+      }
+      return false;
+    }
+    queuePremove(c, from, to, 'Q');
+    return true;
+  }
 
   const isLeg = legal(S, from).some((m) => m.to === to);
   if (!isLeg) {
     sfx('returnSnap', app.OPT.uiSfx);
     if (S.check[c]) say(`${app.P[c]}: king is in check — block, capture, or move the king`);
     return false;
-  }
-
-  if (onCd || onRec) {
-    queuePremove(c, from, to, 'Q');
-    return true;
   }
 
   if (isPromoMove(c, from, to) && canInteractSide(c) && !app.OPT.autoQueen) {
@@ -125,7 +142,7 @@ export function aiStep(): void {
 export function startMatch(): void {
   app.AN = {};
   app.RD = { w: 1, b: 1 };
-  app.Q = { w: null, b: null };
+  app.Q = { w: [], b: [] };
   app.AI.t = 0;
   app.PENDING_PROMO = null;
   app.MODE = {
@@ -164,7 +181,7 @@ export function startMatch(): void {
 export function finishLocalGame(): void {
   const S = app.S;
   if (!S) return;
-  app.Q = { w: null, b: null };
+  app.Q = { w: [], b: [] };
   app.PENDING_PROMO = null;
   const dur = Math.max(1000, Math.round(performance.now() - S.t0));
   S.durMs = dur;
@@ -233,10 +250,12 @@ export function clickSq(i: number): void {
   const now = performance.now();
   const p = S.b[i];
 
-  // 1. Check if clicking a legal destination for an already-selected piece FIRST
+  // 1. Check if clicking a legal destination for an already-selected piece (on real or projected board)
   const cands = (['w', 'b'] as const).filter((c) => {
     const sel = S.sel[c];
-    return sel !== null && legal(S, sel).some((m) => m.to === i);
+    if (sel === null) return false;
+    const snap = app.Q[c].length ? projectQueue(S, c, app.Q[c]).snap : S;
+    return legal(snap, sel).some((m) => m.to === i);
   });
   if (cands.length) {
     const c = cands.length > 1 ? (S.selAt.w > S.selAt.b ? 'w' : 'b') : cands[0];
@@ -247,21 +266,34 @@ export function clickSq(i: number): void {
     }
   }
 
-  // 2. Cancel a queued premove ONLY when its OWN player clicks its origin/target
-  // (Prevents an opponent in Local 2P from accidentally cancelling the other player's premove)
+  // 2. Selecting a piece on its PROJECTED position allows chaining multiple premoves!
+  const projHit = (['w', 'b'] as const).find((c) => {
+    if (!app.Q[c].length || !canInteractSide(c)) return false;
+    const proj = projectQueue(S, c, app.Q[c]);
+    const pp = proj.snap.b[i];
+    return !!(pp && pp[0] === c && proj.ghostAt.has(i));
+  });
+  if (projHit) {
+    const was = S.sel[projHit] === i;
+    S.sel[projHit] = was ? null : i;
+    S.selAt[projHit] = now;
+    sfx(was ? 'desel' : 'sel', app.OPT.uiSfx);
+    render();
+    return;
+  }
+
+  // 3. Cancel a player's queued premove ONLY when clicking its own vacated origin (safe for Local 2P)
   const qHit = (['w', 'b'] as const).find((c) => {
-    const q = app.Q[c];
-    if (!q || S.sel[c] !== null) return false;
-    if (q.from === i) return true;
-    if (q.to === i) return !p || p[0] === c;
-    return false;
+    const queue = app.Q[c];
+    if (!queue.length || S.sel[c] !== null || !canInteractSide(c)) return false;
+    return queue.some((q) => q.from === i) && (!p || p[0] === c);
   });
   if (qHit) {
     cancelPremove(qHit);
     return;
   }
 
-  // 3. Select or deselect a piece
+  // 4. Select or deselect a real piece
   if (p) {
     const q = p[0] as Color;
     if (!canInteractSide(q)) {
@@ -273,7 +305,7 @@ export function clickSq(i: number): void {
     S.sel[q] = was ? null : i;
     S.selAt[q] = now;
     sfx(was ? 'desel' : 'sel', app.OPT.uiSfx);
-    if (!was && S.check[q] && !legal(S, i).length) {
+    if (!was && !app.Q[q].length && S.check[q] && !legal(S, i).length) {
       sfx('deny', app.OPT.uiSfx);
       say(`${app.P[q]}: king in check — block, capture, or move the king`);
     }
@@ -281,7 +313,7 @@ export function clickSq(i: number): void {
     return;
   }
 
-  // 4. Clicking empty square clears active selection
+  // 5. Clicking empty square clears active selection
   const c: Color = S.selAt.w > S.selAt.b ? 'w' : 'b';
   if (S.sel[c] !== null) {
     S.sel[c] = null;
@@ -307,7 +339,7 @@ export function bindBoardControls(): void {
     if (!S) return;
     e.preventDefault();
     for (const c of ['w', 'b'] as const) {
-      if (app.Q[c]) cancelPremove(c);
+      if (app.Q[c].length) cancelPremove(c);
     }
     S.sel.w = null;
     S.sel.b = null;
@@ -328,11 +360,23 @@ export function bindBoardControls(): void {
       return;
     }
     const i = Number(q.dataset.i);
-    const p = S.b[i];
-    if (!p || !canInteractSide(p[0] as Color)) return;
+    let dragSide: Color | null = null;
+    for (const c of ['w', 'b'] as const) {
+      if (!canInteractSide(c)) continue;
+      const proj = app.Q[c].length ? projectQueue(S, c, app.Q[c]) : null;
+      if (proj && proj.ghostAt.has(i) && proj.snap.b[i]?.[0] === c) {
+        dragSide = c;
+        break;
+      }
+    }
+    if (!dragSide) {
+      const p = S.b[i];
+      if (!p || !canInteractSide(p[0] as Color)) return;
+      dragSide = p[0] as Color;
+    }
     app.DR = {
       i,
-      c: p[0] as Color,
+      c: dragSide,
       x: e.clientX,
       y: e.clientY,
       id: e.pointerId,
@@ -351,8 +395,9 @@ export function bindBoardControls(): void {
 
       if (!DR.on) {
         if (Math.hypot(e.clientX - DR.x, e.clientY - DR.y) < 5) return;
-        const piece = S.b[DR.i];
-        if (!piece) {
+        const dragSnap = app.Q[DR.c].length ? projectQueue(S, DR.c, app.Q[DR.c]).snap : S;
+        const piece = dragSnap.b[DR.i];
+        if (!piece || piece[0] !== DR.c) {
           app.DR = null;
           return;
         }
@@ -373,7 +418,7 @@ export function bindBoardControls(): void {
         ghost.innerHTML = `<svg class="pc" viewBox="0 0 100 100"><use href="#${piece[1] === 'B' ? 'B2' : piece[1]}"/></svg>`;
         document.body.appendChild(ghost);
         DR.g = ghost;
-        DR.legSet = new Map(legal(S, DR.i).map((m) => [m.to, m]));
+        DR.legSet = new Map(legal(dragSnap, DR.i).map((m) => [m.to, m]));
       }
 
       if (DR.g) {

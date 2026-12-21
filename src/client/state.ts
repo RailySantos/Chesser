@@ -25,7 +25,7 @@ export interface AppState {
   FLIP: boolean;
   AN: Record<number, AnimEntry>;
   RD: Record<Color, number>;
-  Q: Record<Color, Premove | null>;
+  Q: Record<Color, Premove[]>;
   PENDING_PROMO: PendingPromo | null;
   LAST_THREAT_SFX: number;
   LAST_HOVER_SFX: number;
@@ -58,7 +58,7 @@ export const app: AppState = {
   FLIP: false,
   AN: {},
   RD: { w: 1, b: 1 },
-  Q: { w: null, b: null },
+  Q: { w: [], b: [] },
   PENDING_PROMO: null,
   LAST_THREAT_SFX: 0,
   LAST_HOVER_SFX: 0,
