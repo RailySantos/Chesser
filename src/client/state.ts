@@ -1,3 +1,4 @@
+import type { AtmospherePhase } from '../shared/atmosphere';
 import { freshCombos, type MatchCombos } from '../shared/combo';
 import type { Color, GameState } from '../shared/types';
 import { DEFAULT_OPT, DEFAULT_PROFILE } from './data';
@@ -41,6 +42,7 @@ export interface AppState {
   AV_TAB: AvatarCategory;
   MATCH_MIN_DIFF: number;
   COMBO: MatchCombos;
+  ATMO: AtmospherePhase;
 }
 
 const AI_DELAY_MS: Record<Difficulty, number> = {
@@ -78,6 +80,7 @@ export const app: AppState = {
   AV_TAB: 'legends',
   MATCH_MIN_DIFF: 0,
   COMBO: freshCombos(),
+  ATMO: 'calm',
 };
 
 export function $<T extends HTMLElement = HTMLElement>(id: string): T | null {

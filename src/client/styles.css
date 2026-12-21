@@ -101,6 +101,50 @@ body{
 .bs-3{left:22%;bottom:20%;width:18px;animation-delay:-3s}
 @keyframes sparkTwinkle{0%,100%{transform:scale(.8) rotate(0);opacity:.12}50%{transform:scale(1.15) rotate(18deg);opacity:.32}}
 
+/* Phase 16: Dynamic Match Atmosphere (Calm -> Intense -> Finale, GPU-light & Reduced-Motion Safe) */
+.bg-atmo{
+  position:absolute;inset:0;opacity:0;
+  transition:opacity 1.2s ease,background 1.2s ease;
+  pointer-events:none;
+}
+body[data-atmo="intense"] .bg-atmo{
+  opacity:.72;
+  background:radial-gradient(ellipse at 50% 44%,#ff9d3b26 0%,#b8471820 48%,#2b0f0655 100%);
+}
+body[data-atmo="intense"] .bg-rays{opacity:.13;animation-duration:72s}
+body[data-atmo="intense"] .bg-piece{opacity:.11;animation-duration:8s}
+body[data-atmo="intense"] .bg-spark{opacity:.35;fill:#ffcb66;animation-duration:3s}
+body[data-atmo="intense"] .board-shell:not(.is-frozen){
+  box-shadow:0 0 0 3px #251308,0 0 0 14px #855227,0 0 0 17px #4a260e,0 0 0 20px #241006,0 28px 54px #000d,0 0 58px #f59e0b3a;
+}
+
+body[data-atmo="finale"] .bg-atmo{
+  opacity:.95;
+  background:radial-gradient(ellipse at 50% 42%,#f5c2422e 0%,#c9361f2e 45%,#1a0605a8 100%);
+}
+body[data-atmo="finale"] .bg-rays{
+  opacity:.19;animation-duration:44s;
+  background:repeating-conic-gradient(from 0deg,#ffb84d 0deg 10deg,transparent 10deg 26deg);
+}
+body[data-atmo="finale"] .bg-piece{opacity:.14;animation-duration:6s}
+body[data-atmo="finale"] .bg-spark{opacity:.48;fill:#ffe88a;animation-duration:2.1s}
+body[data-atmo="finale"] .board-shell:not(.is-frozen){
+  box-shadow:0 0 0 3px #2b1106,0 0 0 14px #944e23,0 0 0 17px #f0b649,0 0 0 20px #2b0f08,0 30px 60px #000e,0 0 74px #ff7b2955;
+}
+body[data-atmo="finale"] .fx.ring{border-color:#ff9e42;box-shadow:0 0 14px #ff6e24aa}
+
+.board-shell{transition:box-shadow .9s ease}
+.atmo-pill{border-color:#8a5c34;color:var(--cream);transition:background .4s,border-color .4s,color .4s}
+.atmo-pill.atmo-calm{background:#293622;border-color:#5a854b;color:#c9f0b8}
+.atmo-pill.atmo-intense{background:#4d2810;border-color:#e68a2e;color:#ffd899}
+.atmo-pill.atmo-finale{background:linear-gradient(90deg,#6e1b18,#8f3915);border-color:#ffd059;color:#fff4c2;box-shadow:0 0 10px #ff923344}
+
+body.noanim .bg-rays,body.noanim .bg-piece,body.noanim .bg-spark{animation:none!important}
+@media (prefers-reduced-motion: reduce){
+  .bg-rays,.bg-piece,.bg-spark{animation:none!important}
+  .bg-atmo,.board-shell{transition:none!important}
+}
+
 /* Keep app layers above background */
 #menu,#game{position:relative;z-index:1}
 

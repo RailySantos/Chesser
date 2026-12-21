@@ -4,6 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import WebSocket from 'ws';
+import * as A from '../shared/atmosphere';
 import * as C from '../shared/combo';
 import * as E from '../shared/engine';
 import * as M from '../shared/missions';
@@ -367,6 +368,24 @@ t(
     cmb.w.count === 1 &&
     cAfterReset === null &&
     cmb.w.best === 3
+);
+
+// 5g. Phase 16: Dynamic Board & Match Atmosphere (Calm -> Intense -> Finale)
+t(
+  'atmosphere: transitions deterministically from Calm -> Intense -> Finale',
+  A.evaluateAtmosphere(0, 32, 'calm') === 'calm' &&
+    A.evaluateAtmosphere(5, 27, 'calm') === 'calm' &&
+    A.evaluateAtmosphere(6, 26, 'calm') === 'intense' &&
+    A.evaluateAtmosphere(13, 19, 'intense') === 'intense' &&
+    A.evaluateAtmosphere(14, 18, 'intense') === 'finale' &&
+    A.evaluateAtmosphere(8, 16, 'intense') === 'finale'
+);
+
+t(
+  'atmosphere: monotonic progression never regresses during a match',
+  A.evaluateAtmosphere(2, 30, 'intense') === 'intense' &&
+    A.evaluateAtmosphere(0, 32, 'finale') === 'finale' &&
+    A.getAtmosphereInfo('finale').nextAt === null
 );
 
 // 6. Glicko-1 update math

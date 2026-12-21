@@ -1,3 +1,4 @@
+import { evaluateAtmosphere, getAtmosphereInfo } from '../shared/atmosphere';
 import { freshCombos, recordComboMove } from '../shared/combo';
 import { fresh, freezeDurationForCd, legal, sqn, tryMove } from '../shared/engine';
 import type { Color, PromoPiece } from '../shared/types';
@@ -89,6 +90,15 @@ export function execMove(
   if (myDiff < app.MATCH_MIN_DIFF) app.MATCH_MIN_DIFF = myDiff;
   const lastEntry = S.hist[S.hist.length - 1];
   const comboInfo = recordComboMove(app.COMBO, c, !!lastEntry?.cap, now, S.cd);
+  const totalCaps = S.cap.w.length + S.cap.b.length;
+  const piecesLeft = S.b.filter((x) => x !== null).length;
+  const nextAtmo = evaluateAtmosphere(totalCaps, piecesLeft, app.ATMO);
+  if (nextAtmo !== app.ATMO) {
+    app.ATMO = nextAtmo;
+    document.body.dataset.atmo = nextAtmo;
+    const info = getAtmosphereInfo(nextAtmo);
+    say(`${info.ico} Atmosphere shifted to ${info.label.toUpperCase()}!`);
+  }
   fxMove(c, from, to, c0, wasPremove);
   if (comboInfo) {
     showComboCallout(c, comboInfo);
@@ -184,6 +194,8 @@ export function startMatch(): void {
   app.AI.t = 0;
   app.MATCH_MIN_DIFF = 0;
   app.COMBO = freshCombos();
+  app.ATMO = 'calm';
+  document.body.dataset.atmo = 'calm';
   const cfx = $('combo-fx');
   if (cfx) cfx.innerHTML = '';
   closePromoPicker();

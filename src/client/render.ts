@@ -1,3 +1,4 @@
+import { getAtmosphereInfo } from '../shared/atmosphere';
 import { getActiveCombo, type ComboInfo } from '../shared/combo';
 import { legal } from '../shared/engine';
 import { renderRankPillHtml } from '../shared/ranks';
@@ -619,6 +620,17 @@ export function render(): void {
     const base = app.MODE.ai ? `AI (${app.MODE.lv})` : 'Local 2P';
     modeBadge.textContent = S.mode === 'supreme' ? `★ SUPREME · ${base}` : base;
     modeBadge.classList.toggle('supreme-badge', S.mode === 'supreme');
+  }
+
+  const atmoPill = $('atmo-pill');
+  if (atmoPill) {
+    const ai = getAtmosphereInfo(app.ATMO);
+    const totalCaps = S.cap.w.length + S.cap.b.length;
+    atmoPill.textContent = `${ai.ico} ${ai.label}`;
+    atmoPill.className = `cl-pill atmo-pill atmo-${ai.phase}`;
+    atmoPill.title = ai.nextAt
+      ? `${ai.desc} (${totalCaps}/${ai.nextAt} captures to next phase)`
+      : ai.desc;
   }
 
   const liveStats = $('live-stats');

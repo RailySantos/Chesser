@@ -469,6 +469,9 @@ function bindGlobalEvents(): void {
         modal(`<h2>Return to Main Menu?</h2><p>Your current match is still in progress and will be ended.</p>
           <div class="row" style="margin-top:14px"><button class="danger" data-a="menu">Leave Match</button><button class="ghost-btn" data-a="close">Stay</button></div>`);
       } else {
+        document.body.classList.remove('mode-supreme');
+        delete document.body.dataset.atmo;
+        app.ATMO = 'calm';
         app.S = null;
         const game = $('game');
         const menu = $('menu');
@@ -480,6 +483,8 @@ function bindGlobalEvents(): void {
     } else if (a === 'menu') {
       closePromoPicker();
       document.body.classList.remove('mode-supreme');
+      delete document.body.dataset.atmo;
+      app.ATMO = 'calm';
       app.S = null;
       const game = $('game');
       const menu = $('menu');
