@@ -1,4 +1,5 @@
 import { legal } from '../shared/engine';
+import { renderRankPillHtml } from '../shared/ranks';
 import { MAT, F, NM, type Color, type PieceType } from '../shared/types';
 import { analyzeBoard, calcMaterial } from './analysis';
 import { sfx } from './audio';
@@ -244,7 +245,10 @@ export function renderPlayerCard(
     : app.MODE.ai === c
       ? getAvatarDef(avId).name
       : 'Local Rival';
-  const ratingBadge = isHumanMain && app.PROF.rating ? `<span>★ ${app.PROF.rating}</span>` : '';
+  const ratingBadge =
+    isHumanMain && app.PROF.rating
+      ? `${renderRankPillHtml(app.PROF.rating, true)} <span>★ ${app.PROF.rating}</span>`
+      : '';
   const queue = app.Q[c];
   const preText = queue.length
     ? `Queued (${queue.length}): ${sqnFrom(queue[0].from)}→${sqnFrom(queue[0].to)}${queue.length > 1 ? '…' : ''}`

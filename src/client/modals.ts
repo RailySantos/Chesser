@@ -1,5 +1,12 @@
 import { formatEndReason } from '../shared/engine';
 import {
+  SPEED_RANKS,
+  formatRankRange,
+  getRankProgress,
+  getSpeedRankForElo,
+  renderRankPillHtml,
+} from '../shared/ranks';
+import {
   NM,
   PROMO_PIECES,
   type Color,
@@ -32,7 +39,10 @@ export function updateMenuProfilePill(): void {
   const wr = app.PROF.games ? Math.round((app.PROF.wins / app.PROF.games) * 100) : 0;
   const av = getAvatarDef(app.PROF.avatar);
   const titleLabel = app.PROF.missions?.equippedTitle || av.title;
-  el.innerHTML = `<span class="av-wrap">${avSvg(app.PROF.avatar, 32)}</span><span><div class="pname">${escHtml(app.PROF.name)}</div><div class="pmeta">${escHtml(titleLabel)} · ${app.PROF.rating ? `★ ${app.PROF.rating}` : `${app.PROF.wins}W-${app.PROF.losses}L (${wr}%)`}</div></span>`;
+  const rankMeta = app.PROF.rating
+    ? `${getSpeedRankForElo(app.PROF.rating).ico} ${getSpeedRankForElo(app.PROF.rating).name} (${app.PROF.rating})`
+    : `${app.PROF.wins}W-${app.PROF.losses}L (${wr}%)`;
+  el.innerHTML = `<span class="av-wrap">${avSvg(app.PROF.avatar, 32)}</span><span><div class="pname">${escHtml(app.PROF.name)}</div><div class="pmeta">${escHtml(titleLabel)} · ${escHtml(rankMeta)}</div></span>`;
 }
 
 export function closePromoPicker(): void {
@@ -116,9 +126,27 @@ export function openProfile(preserveTab = false): void {
   const fastest = app.PROF.fastestWinMs ? fmtTime(app.PROF.fastestWinMs) : '—';
   const achs = getAchievements(app.PROF, fmtTime);
   const unlockedCount = achs.filter((a) => a.ok).length;
-  const rankBadge = app.PROF.rating
-    ? `★ ${app.PROF.rating}${app.PROF.provisional ? ' (Provisional)' : ''}`
-    : 'Local Challenger';
+  const prog = app.PROF.rating ? getRankProgress(app.PROF.rating) : null;
+  const rankBadge = prog
+    ? `${prog.rank.ico} ${prog.rank.name} · ★ ${app.PROF.rating}${app.PROF.provisional ? '?' : ''}`
+    : 'Unrated · Local Challenger';
+  const rankCardHtml = prog
+    ? `<div class="rank-card${prog.rank.tier >= 10 ? ' is-lsm' : ''}" style="--rk-c:${prog.rank.color};--rk-bg:${prog.rank.bg}">
+        <div class="rk-ico">${prog.rank.ico}</div>
+        <div class="rk-body">
+          <div class="rk-top"><b>Tier ${prog.rank.tier} · ${escHtml(prog.rank.name)}</b><span>★ ${app.PROF.rating}</span></div>
+          <small>${escHtml(prog.rank.tagline)}</small>
+          <div class="mis-bar"><i style="width:${prog.pct}%"></i></div>
+          <div class="rk-foot">${prog.next ? `${prog.toNext} Elo to <b>${escHtml(prog.next.name)}</b> (${prog.next.minElo})` : 'Maximum Speed Rank achieved!'}</div>
+        </div>
+      </div>`
+    : `<div class="rank-card rk-card-unrated">
+        <div class="rk-ico">💨</div>
+        <div class="rk-body">
+          <div class="rk-top"><b>Speed Rank: Unrated</b><button type="button" class="ghost-btn sm" data-a="ranks" style="padding:3px 9px;min-height:auto;font-size:.72rem">View 10 Ranks</button></div>
+          <small>Online ranked players start at <b>1500 Elo (Speedster)</b> and climb from Turtle to Light Speed Master (2400+).</small>
+        </div>
+      </div>`;
   const tabs: ReadonlyArray<readonly [AvatarCategory, string]> = [
     ['legends', 'Chess Legends'],
     ['pieces', 'Piece Heroes'],
@@ -155,6 +183,7 @@ export function openProfile(preserveTab = false): void {
     <div class="av-grid">
       ${visibleAvatars.map((a) => `<button type="button" class="av-tile ${app.PROF.avatar === a.id ? 'on' : ''}" data-av="${a.id}">${avSvg(a.id, 46)}<span class="av-name">${escHtml(a.name)}</span><small class="av-sub">${escHtml(a.title)}</small></button>`).join('')}
     </div>
+    ${rankCardHtml}
     ${titleSection}
     <div class="prof-ach-bar">
       <span>Achievements: <b>${unlockedCount} / ${achs.length}</b> · Medal Pts: <b>★ ${app.PROF.missions?.points || 0}</b></span>
@@ -231,12 +260,12 @@ export async function refreshLeaderboardBody(): Promise<void> {
 
     const medals = ['🥇', '🥈', '🥉'];
     latestBody.innerHTML = `<table class="lb-table">
-      <thead><tr><th>#</th><th>Player</th><th>Rating</th><th>Peak</th><th>Games</th><th>Win%</th></tr></thead>
+      <thead><tr><th>#</th><th>Player</th><th>Rank</th><th>Rating</th><th>Peak</th><th>Win%</th></tr></thead>
       <tbody>${data.rows
         .map((r) => {
           const wr = r.games ? Math.round((r.wins / r.games) * 100) : 0;
           const cls = r.rank <= 3 ? `lb-top${r.rank}` : '';
-          return `<tr class="${cls}"><td><b>${medals[r.rank - 1] || r.rank}</b></td><td style="display:flex;align-items:center;gap:6px">${avSvg(r.avatar, 24)}<span>${escHtml(r.name)}</span></td><td><b>${r.rating}</b>${r.provisional ? '<small title="Provisional">?</small>' : ''}</td><td>${r.peak}</td><td>${r.games}</td><td>${wr}%</td></tr>`;
+          return `<tr class="${cls}"><td><b>${medals[r.rank - 1] || r.rank}</b></td><td style="display:flex;align-items:center;gap:6px">${avSvg(r.avatar, 24)}<span>${escHtml(r.name)}</span></td><td>${renderRankPillHtml(r.rating, false)}</td><td><b>${r.rating}</b>${r.provisional ? '<small title="Provisional">?</small>' : ''}</td><td>${r.peak}</td><td>${wr}%</td></tr>`;
         })
         .join('')}</tbody></table>`;
   } catch {
@@ -249,15 +278,53 @@ export async function refreshLeaderboardBody(): Promise<void> {
 }
 
 export function openLeaderboard(): void {
-  modal(`<h2>Global Leaderboard</h2>
+  modal(`<h2>Global Ranks</h2>
     <div class="row">
       <button data-lbsort="rating" class="${app.LB_SORT === 'rating' ? 'on' : ''}">Current Rating</button>
       <button data-lbsort="peak" class="${app.LB_SORT === 'peak' ? 'on' : ''}">Peak Rating</button>
+      <button class="ghost-btn" data-a="ranks">Speed Rank Tiers (1–10)</button>
     </div>
     <input id="lb-q" type="text" value="${escHtml(app.LB_QUERY)}" placeholder="Search player username...">
     <div id="lb-body"><div class="lb-empty">Checking leaderboard data...</div></div>
     <div class="row" style="margin-top:12px"><button class="pri" data-a="close">Close</button></div>`);
   void refreshLeaderboardBody();
+}
+
+export function openRankLadder(): void {
+  const myTier = app.PROF.rating ? getSpeedRankForElo(app.PROF.rating).tier : null;
+  const rowsHtml = SPEED_RANKS.slice()
+    .reverse()
+    .map((r) => {
+      const isMe = myTier === r.tier;
+      return `<div class="rk-tier-row${isMe ? ' is-me' : ''}${r.tier === 10 ? ' is-lsm' : ''}" style="--rk-c:${r.color};--rk-bg:${r.bg}">
+        <span class="rk-tier-num">#${r.tier}</span>
+        <span class="rk-tier-ico">${r.ico}</span>
+        <div class="rk-tier-info">
+          <b>${escHtml(r.name)}${isMe ? ' <span class="rk-you">YOU</span>' : ''}</b>
+          <small>${escHtml(r.tagline)}</small>
+        </div>
+        <span class="rk-tier-elo">${escHtml(formatRankRange(r))} Elo</span>
+      </div>`;
+    })
+    .join('');
+
+  modal(`<h2>Chesser Speed Ranks</h2>
+    <p style="font-size:.84rem;color:var(--mu);margin-top:0">Chesser replaces traditional chess titles (IM / GM) with 10 speed-based ranks calibrated to your Glicko Elo — climbing from <b>Turtle</b> up to <b>Light Speed Master (2400+)</b>.</p>
+    <div class="rk-ladder">${rowsHtml}</div>
+    <div class="row" style="margin-top:14px">
+      <button class="ghost-btn" data-a="leaderboard">Back to Leaderboard</button>
+      <button class="pri" data-a="close">Close</button>
+    </div>`);
+}
+
+export function openAbout(): void {
+  modal(`<h2>About Chesser</h2>
+    <div class="about-card">
+      <div class="about-row"><span>Created by</span><b>Colam</b></div>
+      <div class="about-row"><span>Contact</span><a href="mailto:colamilkft@gmail.com">colamilkft@gmail.com</a></div>
+    </div>
+    <p style="font-size:.82rem;color:var(--mu);text-align:center;margin-top:10px">Real-Time Battle Chess — No Turns, Just Speed.</p>
+    <div class="row" style="justify-content:center;margin-top:14px"><button class="pri" data-a="close">Close</button></div>`);
 }
 
 export function openSettings(testRes?: string): void {

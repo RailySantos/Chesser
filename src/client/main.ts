@@ -16,9 +16,11 @@ import {
   closeModal,
   closePromoPicker,
   modal,
+  openAbout,
   openHow,
   openLeaderboard,
   openProfile,
+  openRankLadder,
   openSettings,
   openSetup,
   openStats,
@@ -431,6 +433,12 @@ function bindGlobalEvents(): void {
     } else if (a === 'leaderboard') {
       sfx('modalOpen', app.OPT.uiSfx);
       openLeaderboard();
+    } else if (a === 'ranks') {
+      sfx('modalOpen', app.OPT.uiSfx);
+      openRankLadder();
+    } else if (a === 'about') {
+      sfx('modalOpen', app.OPT.uiSfx);
+      openAbout();
     } else if (a === 'set') {
       sfx('modalOpen', app.OPT.uiSfx);
       openSettings();

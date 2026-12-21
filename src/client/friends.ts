@@ -1,3 +1,4 @@
+import { renderRankPillHtml } from '../shared/ranks';
 import type {
   FriendsListResponse,
   GuestCreateResponse,
@@ -102,7 +103,7 @@ function renderFriendsBodyContent(bodyEl: HTMLElement): void {
           <span class="fr-av">${avSvg(f.avatar, 36)}</span>
           <div class="fr-meta">
             <b>${escHtml(f.name)}</b>
-            <small><span class="fr-dot ${st.cls}"></span>${st.label} · ★ ${f.rating}${f.provisional ? '?' : ''}</small>
+            <small><span class="fr-dot ${st.cls}"></span>${st.label} · ${renderRankPillHtml(f.rating, true)} ★ ${f.rating}${f.provisional ? '?' : ''}</small>
           </div>
           <div class="fr-acts">
             <button type="button" class="ghost-btn sm" data-fr-view="${escHtml(f.id)}">Profile</button>

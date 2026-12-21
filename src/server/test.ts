@@ -6,6 +6,7 @@ import path from 'path';
 import WebSocket from 'ws';
 import * as E from '../shared/engine';
 import * as M from '../shared/missions';
+import * as R from '../shared/ranks';
 import * as G from './glicko';
 import {
   ClientMsg,
@@ -291,6 +292,41 @@ t(
     mp.daily.play === 0 &&
     mp.unlockedTitles.includes('Supreme Challenger') &&
     mp.claimed[careerDualKey] === true
+);
+
+// 5e. Phase 14: Speed-Based Elo Ranks (Turtle -> Light Speed Master)
+t(
+  'ranks: 10 tiers cover 0..Infinity continuously with zero gaps',
+  R.SPEED_RANKS.length === 10 &&
+    R.SPEED_RANKS[0].minElo === 0 &&
+    R.SPEED_RANKS[9].maxElo === null &&
+    R.SPEED_RANKS.every((rk, idx) =>
+      idx === 0 ? true : rk.minElo === (R.SPEED_RANKS[idx - 1].maxElo ?? -1) + 1
+    )
+);
+
+t(
+  'ranks: Elo boundaries map accurately from Turtle to Light Speed Master',
+  R.getSpeedRankForElo(500).id === 'turtle' &&
+    R.getSpeedRankForElo(899).id === 'turtle' &&
+    R.getSpeedRankForElo(900).id === 'slow_mover' &&
+    R.getSpeedRankForElo(1500).id === 'speedster' &&
+    R.getSpeedRankForElo(2399).id === 'sonic_master' &&
+    R.getSpeedRankForElo(2400).id === 'light_speed_master' &&
+    R.getSpeedRankForElo(3100).id === 'light_speed_master'
+);
+
+const prog1600 = R.getRankProgress(1600);
+const prog2500 = R.getRankProgress(2500);
+t(
+  'ranks: progress calculates next tier cleanly and caps at Light Speed Master',
+  prog1600.rank.id === 'speedster' &&
+    prog1600.next?.id === 'rapid_master' &&
+    prog1600.pct === 50 &&
+    prog1600.toNext === 100 &&
+    prog2500.rank.id === 'light_speed_master' &&
+    prog2500.next === null &&
+    prog2500.pct === 100
 );
 
 // 6. Glicko-1 update math
