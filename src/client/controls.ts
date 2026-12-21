@@ -2,7 +2,7 @@ import { fresh, legal, sqn, tryMove } from '../shared/engine';
 import type { Color, PromoPiece } from '../shared/types';
 import { aiPick } from './ai';
 import { AU, sfx } from './audio';
-import { openPromoPicker, showMatchSummary, updateMenuProfilePill } from './modals';
+import { closePromoPicker, openPromoPicker, showMatchSummary, updateMenuProfilePill } from './modals';
 import { MAX_PREMOVES, projectQueue } from './premove';
 import { fxMove, render } from './render';
 import { app, $, canInteractSide, cardElFor, say } from './state';
@@ -111,8 +111,8 @@ export function attemptMove(c: Color, from: number, to: number): boolean {
   }
 
   if (isPromoMove(c, from, to) && canInteractSide(c) && !app.OPT.autoQueen) {
+    openPromoPicker(c, to);
     app.PENDING_PROMO = { c, from, to };
-    openPromoPicker(c);
     return true;
   }
 
@@ -144,7 +144,7 @@ export function startMatch(): void {
   app.RD = { w: 1, b: 1 };
   app.Q = { w: [], b: [] };
   app.AI.t = 0;
-  app.PENDING_PROMO = null;
+  closePromoPicker();
   app.MODE = {
     ai: app.SET.vs ? (app.SET.me === 'w' ? 'b' : 'w') : null,
     lv: app.SET.lv,
@@ -182,7 +182,7 @@ export function finishLocalGame(): void {
   const S = app.S;
   if (!S) return;
   app.Q = { w: [], b: [] };
-  app.PENDING_PROMO = null;
+  closePromoPicker();
   const dur = Math.max(1000, Math.round(performance.now() - S.t0));
   S.durMs = dur;
 

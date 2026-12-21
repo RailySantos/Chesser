@@ -34,14 +34,50 @@ export function updateMenuProfilePill(): void {
   el.innerHTML = `<span class="av-wrap">${avSvg(app.PROF.avatar, 32)}</span><span><div class="pname">${escHtml(app.PROF.name)}</div><div class="pmeta">${escHtml(av.title)} · ${app.PROF.rating ? `★ ${app.PROF.rating}` : `${app.PROF.wins}W-${app.PROF.losses}L (${wr}%)`}</div></span>`;
 }
 
-export function openPromoPicker(c: Color): void {
-  sfx('modalOpen', app.OPT.uiSfx);
-  modal(`<h2>Promote Pawn</h2>
-    <p>Choose your new piece for ${c === 'w' ? 'Ivory Order (White)' : 'Iron Legion (Black)'}:</p>
-    <div class="promo-grid">
-      ${PROMO_PIECES.map((t) => `<button class="promo-btn pri" data-promo="${t}"><span class="p ${c}">${pc(t)}</span><span>${NM[t]}</span></button>`).join('')}
-    </div>
-    <button class="ghost-btn sm" data-a="promo-cancel">Cancel</button>`);
+export function closePromoPicker(): void {
+  const existing = $('promo-pop');
+  if (existing) existing.remove();
+  app.PENDING_PROMO = null;
+}
+
+export function openPromoPicker(c: Color, targetSq?: number): void {
+  closePromoPicker();
+  const shell = $('board-shell');
+  const sq = targetSq ?? app.PENDING_PROMO?.to ?? (c === 'w' ? 0 : 56);
+  if (!shell) {
+    // Safe fallback if board shell is missing
+    sfx('modalOpen', app.OPT.uiSfx);
+    modal(`<h2>Promote Pawn</h2>
+      <div class="promo-grid">
+        ${PROMO_PIECES.map((t) => `<button class="promo-btn pri" data-promo="${t}"><span class="p ${c}">${pc(t)}</span><span>${NM[t]}</span></button>`).join('')}
+      </div>
+      <button class="ghost-btn sm" data-a="promo-cancel">Cancel</button>`);
+    return;
+  }
+
+  // Re-store pending promo since closePromoPicker cleared it
+  const visIdx = app.FLIP ? 63 - sq : sq;
+  const col = visIdx & 7;
+  const isTopEdge = (visIdx >> 3) < 4;
+
+  const pop = document.createElement('div');
+  pop.id = 'promo-pop';
+  pop.className = `promo-pop ${isTopEdge ? 'at-top' : 'at-bot'}`;
+  pop.setAttribute('role', 'dialog');
+  pop.setAttribute('aria-label', 'Choose Promotion Piece');
+  pop.style.left = `${col * 12.5}%`;
+  pop.innerHTML =
+    PROMO_PIECES.map(
+      (t) =>
+        `<button type="button" class="promo-item" data-promo="${t}" title="${NM[t]} (${t})">
+          <span class="p ${c}">${pc(t)}</span>
+          <kbd>${t}</kbd>
+        </button>`
+    ).join('') +
+    `<button type="button" class="promo-cancel" data-a="promo-cancel" title="Cancel (Esc)">×</button>`;
+
+  shell.appendChild(pop);
+  sfx('sel', app.OPT.uiSfx);
 }
 
 export function openSetup(): void {

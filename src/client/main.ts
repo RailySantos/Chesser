@@ -14,6 +14,7 @@ import {
 import { pc } from './data';
 import {
   closeModal,
+  closePromoPicker,
   modal,
   openHow,
   openLeaderboard,
@@ -172,7 +173,7 @@ function bindGlobalEvents(): void {
     if (t.dataset.promo && app.PENDING_PROMO) {
       const promo = isPromoPiece(t.dataset.promo) ? t.dataset.promo : 'Q';
       const { c, from, to } = app.PENDING_PROMO;
-      app.PENDING_PROMO = null;
+      closePromoPicker();
       if (m) m.hidden = true;
       execMove(c, from, to, promo, false);
       return;
@@ -380,6 +381,7 @@ function bindGlobalEvents(): void {
         sfx('ui', app.OPT.uiSfx);
       }
     } else if (a === 'menu') {
+      closePromoPicker();
       app.S = null;
       const game = $('game');
       const menu = $('menu');
@@ -388,8 +390,9 @@ function bindGlobalEvents(): void {
       if (m) m.hidden = true;
       sfx('ui', app.OPT.uiSfx);
     } else if (a === 'promo-cancel') {
-      app.PENDING_PROMO = null;
-      closeModal();
+      closePromoPicker();
+      if (m && !m.hidden) closeModal();
+      sfx('desel', app.OPT.uiSfx);
     } else if (a === 'share-result') {
       sfx('confirm', app.OPT.uiSfx);
       shareMatchResult();
@@ -451,6 +454,25 @@ function bindGlobalEvents(): void {
 
   addEventListener('keydown', (e) => {
     const mEl = $('m');
+    // Fast keyboard promotion shortcuts: Q / R / B / N (Esc cancels)
+    if (app.PENDING_PROMO) {
+      const keyUp = e.key.toUpperCase();
+      if (isPromoPiece(keyUp)) {
+        const { c, from, to } = app.PENDING_PROMO;
+        closePromoPicker();
+        if (mEl) mEl.hidden = true;
+        execMove(c, from, to, keyUp, false);
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'Escape') {
+        closePromoPicker();
+        if (mEl && !mEl.hidden) closeModal();
+        sfx('desel', app.OPT.uiSfx);
+        e.preventDefault();
+        return;
+      }
+    }
     if (e.key === 'Escape') {
       if (mEl && !mEl.hidden && !app.PENDING_PROMO) {
         closeModal();
