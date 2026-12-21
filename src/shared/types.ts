@@ -48,6 +48,21 @@ export const VAL: Record<PieceType, number> = {
 export const PROMO_PIECES: readonly PromoPiece[] = ['Q', 'R', 'B', 'N'] as const;
 
 export const AVATAR_IDS = [
+  // Fictional chess legends
+  'cagnus',
+  'bikaru',
+  'marry',
+  'mobby',
+  'pudith',
+  'tikhail',
+  'capabronca',
+  'fishy',
+  // Distinctive piece heroes
+  'knight_ace',
+  'queen_blaze',
+  'rook_fort',
+  'pawn_hero',
+  // Classic Chesser speed emblems
   'bolt',
   'bullet',
   'beam',

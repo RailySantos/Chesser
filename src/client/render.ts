@@ -2,7 +2,7 @@ import { legal } from '../shared/engine';
 import { F, NM, type Color, type PieceType } from '../shared/types';
 import { analyzeBoard, calcMaterial } from './analysis';
 import { sfx } from './audio';
-import { avSvg, pc } from './data';
+import { avSvg, getAvatarDef, pc } from './data';
 import { app, $, canInteractSide, cardElFor, escHtml } from './state';
 import type { MaterialBalance } from './types';
 
@@ -227,7 +227,17 @@ export function renderPlayerCard(
   const left = S.b.filter((x) => x && x[0] === c).length;
   const adv = c === 'w' ? mat.diff : -mat.diff;
   const isHumanMain = (!app.MODE.ai && c === 'w') || (!!app.MODE.ai && app.MODE.ai !== c);
-  const avId = isHumanMain ? app.PROF.avatar : app.MODE.ai === c ? 'storm' : 'flame';
+  const aiAvMap = { easy: 'pawn_hero', medium: 'knight_ace', hard: 'cagnus' } as const;
+  const avId = isHumanMain
+    ? app.PROF.avatar
+    : app.MODE.ai === c
+      ? aiAvMap[app.MODE.lv]
+      : 'queen_blaze';
+  const charTitle = isHumanMain
+    ? getAvatarDef(avId).title
+    : app.MODE.ai === c
+      ? getAvatarDef(avId).name
+      : 'Local Rival';
   const ratingBadge = isHumanMain && app.PROF.rating ? `<span>★ ${app.PROF.rating}</span>` : '';
   const q = app.Q[c];
   const preText = q ? `Queued ${sqnFrom(q.from)}→${sqnFrom(q.to)}` : '';
@@ -238,7 +248,7 @@ export function renderPlayerCard(
       <div class="card-meta">
         <div class="card-name">${escHtml(app.P[c])}</div>
         <div class="card-sub">
-          <span>${c === 'w' ? 'Ivory Order' : 'Iron Legion'}</span>
+          <span>${c === 'w' ? 'Ivory Order' : 'Iron Legion'} · ${escHtml(charTitle)}</span>
           ${ratingBadge}
           ${adv > 0 ? `<span class="mat-adv">+${adv}</span>` : ''}
           ${S.check[c] ? '<span class="tagchk">CHECK!</span>' : ''}

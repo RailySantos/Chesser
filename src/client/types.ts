@@ -125,9 +125,13 @@ export interface Achievement {
   ok: boolean;
 }
 
+export type AvatarCategory = 'legends' | 'pieces' | 'speed';
+
 export interface AvatarDef {
   id: AvatarId;
   name: string;
+  title: string;
+  cat: AvatarCategory;
   bg: string;
   fg: string;
   svg: string;

@@ -153,6 +153,15 @@ function bindGlobalEvents(): void {
       return;
     }
 
+    if (t.dataset.avtab === 'legends' || t.dataset.avtab === 'pieces' || t.dataset.avtab === 'speed') {
+      const nm = $<HTMLInputElement>('prof-name');
+      if (nm) app.PROF.name = nm.value.trim().slice(0, 16) || app.PROF.name;
+      app.AV_TAB = t.dataset.avtab;
+      sfx('tab', app.OPT.uiSfx);
+      openProfile(true);
+      return;
+    }
+
     if (t.dataset.av && isAvatarId(t.dataset.av)) {
       app.PROF.avatar = t.dataset.av;
       const nm = $<HTMLInputElement>('prof-name');
@@ -160,7 +169,7 @@ function bindGlobalEvents(): void {
       saveStorage();
       sfx('avatarPick', app.OPT.uiSfx);
       updateMenuProfilePill();
-      openProfile();
+      openProfile(true);
       return;
     }
 

@@ -6,8 +6,9 @@ import {
 } from '../shared/types';
 import { calcMaterial } from './analysis';
 import { AU, sfx } from './audio';
-import { AVATARS, avSvg, getAchievements, pc } from './data';
+import { AVATARS, avSvg, getAchievements, getAvatarDef, pc } from './data';
 import { app, $, escHtml, fmtTime, toast } from './state';
+import type { AvatarCategory } from './types';
 
 export function modal(html: string): void {
   const mb = $('mb');
@@ -27,7 +28,8 @@ export function updateMenuProfilePill(): void {
   const el = $('menu-profile-pill');
   if (!el) return;
   const wr = app.PROF.games ? Math.round((app.PROF.wins / app.PROF.games) * 100) : 0;
-  el.innerHTML = `<span class="av-wrap">${avSvg(app.PROF.avatar, 30)}</span><span><div class="pname">${escHtml(app.PROF.name)}</div><div class="pmeta">${app.PROF.rating ? `★ ${app.PROF.rating} · ` : ''}${app.PROF.wins}W-${app.PROF.losses}L (${wr}%)</div></span>`;
+  const av = getAvatarDef(app.PROF.avatar);
+  el.innerHTML = `<span class="av-wrap">${avSvg(app.PROF.avatar, 32)}</span><span><div class="pname">${escHtml(app.PROF.name)}</div><div class="pmeta">${escHtml(av.title)} · ${app.PROF.rating ? `★ ${app.PROF.rating}` : `${app.PROF.wins}W-${app.PROF.losses}L (${wr}%)`}</div></span>`;
 }
 
 export function openPromoPicker(c: Color): void {
@@ -60,29 +62,56 @@ export function openSetup(): void {
     </div>`);
 }
 
-export function openProfile(): void {
+export function openProfile(preserveTab = false): void {
+  const curAv = getAvatarDef(app.PROF.avatar);
+  if (!preserveTab) app.AV_TAB = curAv.cat;
   const wr = app.PROF.games ? Math.round((app.PROF.wins / app.PROF.games) * 100) : 0;
   const avgSec = app.PROF.games ? fmtTime(app.PROF.durMs / app.PROF.games) : '00:00';
+  const fastest = app.PROF.fastestWinMs ? fmtTime(app.PROF.fastestWinMs) : '—';
+  const achs = getAchievements(app.PROF, fmtTime);
+  const unlockedCount = achs.filter((a) => a.ok).length;
+  const rankBadge = app.PROF.rating
+    ? `★ ${app.PROF.rating}${app.PROF.provisional ? ' (Provisional)' : ''}`
+    : 'Local Challenger';
+  const tabs: ReadonlyArray<readonly [AvatarCategory, string]> = [
+    ['legends', 'Chess Legends'],
+    ['pieces', 'Piece Heroes'],
+    ['speed', 'Speed Emblems'],
+  ];
+  const visibleAvatars = AVATARS.filter((a) => a.cat === app.AV_TAB);
+
   modal(`<h2>Player Profile</h2>
-    <div style="display:flex;align-items:center;gap:14px;margin-bottom:12px">
-      <div style="width:68px;height:68px;border-radius:16px;overflow:hidden;border:3px solid var(--gold);flex-shrink:0">${avSvg(app.PROF.avatar, 64)}</div>
-      <div style="flex:1">
-        <label style="font-size:.76rem;color:var(--mu)">Username</label>
+    <div class="prof-hero">
+      <div class="prof-hero-av">${avSvg(app.PROF.avatar, 74)}</div>
+      <div class="prof-hero-meta">
+        <div class="prof-hero-badges">
+          <span class="prof-rank-pill">${escHtml(rankBadge)}</span>
+          <span class="prof-char-pill">${escHtml(curAv.name)} · ${escHtml(curAv.title)}</span>
+        </div>
+        <label class="prof-label" for="prof-name">Username</label>
         <input id="prof-name" type="text" value="${escHtml(app.PROF.name)}" maxlength="16" placeholder="Enter your name">
       </div>
     </div>
-    <h3>Choose Speed Avatar</h3>
+    <h3>Choose Avatar</h3>
+    <div class="av-tabs" role="tablist" aria-label="Avatar Categories">
+      ${tabs.map(([id, label]) => `<button type="button" class="sm ${app.AV_TAB === id ? 'on' : 'ghost-btn'}" data-avtab="${id}" role="tab" aria-selected="${app.AV_TAB === id}">${label}</button>`).join('')}
+    </div>
     <div class="av-grid">
-      ${AVATARS.map((a) => `<button type="button" class="av-tile ${app.PROF.avatar === a.id ? 'on' : ''}" data-av="${a.id}">${avSvg(a.id, 38)}<span>${a.name}</span></button>`).join('')}
+      ${visibleAvatars.map((a) => `<button type="button" class="av-tile ${app.PROF.avatar === a.id ? 'on' : ''}" data-av="${a.id}">${avSvg(a.id, 46)}<span class="av-name">${escHtml(a.name)}</span><small class="av-sub">${escHtml(a.title)}</small></button>`).join('')}
+    </div>
+    <div class="prof-ach-bar">
+      <span>Achievements: <b>${unlockedCount} / ${achs.length}</b> unlocked</span>
+      <button type="button" class="ghost-btn sm" data-a="stats">View Stats &amp; Badges</button>
     </div>
     <div class="kpi-grid">
       <div class="kpi"><small>Rating</small><b>${app.PROF.rating ? app.PROF.rating : 'Unrated'}</b></div>
       <div class="kpi"><small>Peak Rating</small><b>${app.PROF.peak ? app.PROF.peak : '—'}</b></div>
       <div class="kpi"><small>Win Rate</small><b>${wr}%</b></div>
       <div class="kpi"><small>Record (W-L-D)</small><b>${app.PROF.wins}-${app.PROF.losses}-${app.PROF.draws}</b></div>
-      <div class="kpi"><small>Total Captures</small><b>${app.PROF.captures}</b></div>
-      <div class="kpi"><small>Avg Duration</small><b>${avgSec}</b></div>
+      <div class="kpi"><small>Captures</small><b>${app.PROF.captures}</b></div>
+      <div class="kpi"><small>Fastest Win</small><b>${fastest}</b></div>
     </div>
+    <p class="prof-note">Avg match: ${avgSec} · Best win streak: ${app.PROF.bestStreak || 0}</p>
     <div class="row" style="margin-top:12px">
       <button class="pri" data-a="save-prof">Save Profile</button>
       <button class="ghost-btn" data-a="close">Close</button>

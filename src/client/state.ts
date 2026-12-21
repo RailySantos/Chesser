@@ -2,6 +2,7 @@ import type { Color, GameState } from '../shared/types';
 import { DEFAULT_OPT, DEFAULT_PROFILE } from './data';
 import type {
   AnimEntry,
+  AvatarCategory,
   Difficulty,
   DragState,
   LocalProfile,
@@ -36,6 +37,7 @@ export interface AppState {
   DT: number;
   LB_SORT: 'rating' | 'peak';
   LB_QUERY: string;
+  AV_TAB: AvatarCategory;
 }
 
 const AI_DELAY_MS: Record<Difficulty, number> = {
@@ -70,6 +72,7 @@ export const app: AppState = {
   DT: 0,
   LB_SORT: 'rating',
   LB_QUERY: '',
+  AV_TAB: 'legends',
 };
 
 export function $<T extends HTMLElement = HTMLElement>(id: string): T | null {
