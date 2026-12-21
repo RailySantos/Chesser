@@ -1,3 +1,4 @@
+import { getActiveCombo, type ComboInfo } from '../shared/combo';
 import { legal } from '../shared/engine';
 import { renderRankPillHtml } from '../shared/ranks';
 import { MAT, F, NM, type Color, type PieceType } from '../shared/types';
@@ -222,6 +223,34 @@ export function playFx(): void {
   }
 }
 
+let comboHideTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function showComboCallout(c: Color, info: ComboInfo): void {
+  const host = $('combo-fx');
+  if (!host) return;
+  const sideName = app.P[c] || (c === 'w' ? 'White' : 'Black');
+  const icon = info.tier >= 5 ? '✦' : info.tier >= 3 ? '⚡' : '🔥';
+  host.innerHTML = `<div class="combo-banner tier-${info.tier}" style="--cb-c:${info.color};--cb-bg:${info.bg}">
+    <span class="cb-ico">${icon}</span>
+    <span class="cb-label">${escHtml(info.label.toUpperCase())}!</span>
+    <span class="cb-cnt">${info.count}×</span>
+    <small class="cb-who">${escHtml(sideName)}</small>
+  </div>`;
+  if (comboHideTimer !== null) clearTimeout(comboHideTimer);
+  comboHideTimer = setTimeout(() => {
+    const cur = $('combo-fx');
+    if (cur) cur.innerHTML = '';
+  }, 1850);
+
+  if (info.tier >= 3 && app.OPT.anim === 'full') {
+    const shell = $('board-shell');
+    shell?.animate(
+      [{ boxShadow: `0 0 0 17px ${info.color}88,0 0 65px 14px ${info.color}66`, offset: 0 }],
+      { duration: 480 }
+    );
+  }
+}
+
 export function renderPlayerCard(
   elId: string,
   c: Color,
@@ -254,6 +283,11 @@ export function renderPlayerCard(
     ? `Queued (${queue.length}): ${sqnFrom(queue[0].from)}→${sqnFrom(queue[0].to)}${queue.length > 1 ? '…' : ''}`
     : '';
 
+  const activeCombo = getActiveCombo(app.COMBO, c, performance.now(), S.cd);
+  const comboBadge = activeCombo
+    ? `<span class="combo-pill tier-${activeCombo.tier}" style="--cb-c:${activeCombo.color}">${activeCombo.count}× ${escHtml(activeCombo.label)}</span>`
+    : '';
+
   el.innerHTML = `
     <div class="card-head">
       <div class="card-av">${avSvg(avId, 34)}</div>
@@ -263,6 +297,7 @@ export function renderPlayerCard(
           <span>${c === 'w' ? 'Ivory Order' : 'Iron Legion'} · ${escHtml(charTitle)}</span>
           ${ratingBadge}
           ${adv > 0 ? `<span class="mat-adv">+${adv}</span>` : ''}
+          ${comboBadge}
           ${S.check[c] ? '<span class="tagchk">CHECK!</span>' : ''}
         </div>
       </div>

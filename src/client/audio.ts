@@ -319,3 +319,16 @@ export function sfx(k: SfxName, uiSfxEnabled = true): void {
 
   V[k]();
 }
+
+/** Purely cosmetic escalating combo chime — pitch climbs smoothly from 2x up to 10x (Deca Cap). */
+export function playComboSfx(count: number, uiSfxEnabled: boolean): void {
+  if (!uiSfxEnabled || count < 2) return;
+  if (!AU.c) AU.init();
+  if (!AU.c || AU.mute) return;
+  const lvl = Math.min(10, Math.floor(count));
+  const base = 440 * Math.pow(1.075, lvl - 2);
+  const notes = lvl >= 10 ? [1, 1.25, 1.5, 2] : lvl >= 5 ? [1, 1.25, 1.5] : [1, 1.25];
+  notes.forEach((mult, idx) => {
+    tn(lvl >= 5 ? 'triangle' : 'sine', base * mult, base * mult * 1.02, 0.14 + lvl * 0.01, 0.13, idx * 0.045);
+  });
+}

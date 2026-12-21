@@ -1,3 +1,4 @@
+import { getComboInfo } from '../shared/combo';
 import { formatEndReason } from '../shared/engine';
 import {
   SPEED_RANKS,
@@ -409,6 +410,11 @@ export function showMatchSummary(dur: number): void {
       <div class="kpi"><small>Material (W/B)</small><b>${mat.w} / ${mat.b}</b></div>
       <div class="kpi"><small>Checks (W/B)</small><b>${S.checks.w} / ${S.checks.b}</b></div>
     </div>
+    ${
+      Math.max(app.COMBO.w.best, app.COMBO.b.best) >= 2
+        ? `<p style="font-size:.82rem;color:var(--gold-hi);text-align:center;margin:4px 0 0">Best Capture Combo — White: <b>${getComboInfo(app.COMBO.w.best)?.label || '—'}</b> · Black: <b>${getComboInfo(app.COMBO.b.best)?.label || '—'}</b></p>`
+        : ''
+    }
     <p style="font-size:.82rem;color:var(--mu);text-align:center">Local &amp; AI games are unrated. Global rating changes apply to online ranked matches.</p>
     <div class="row" style="justify-content:center;margin-top:14px">
       <button class="pri" data-a="play">Rematch</button>

@@ -589,6 +589,41 @@ body.mode-supreme .match-bar{border-color:#c98a38}
 #board-overlay{
   position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:12;overflow:visible;
 }
+
+/* Phase 15: Non-Obstructive Capture Combo Indicator */
+.combo-fx{
+  position:absolute;top:10px;left:50%;transform:translateX(-50%);
+  pointer-events:none;z-index:35;display:flex;justify-content:center;width:max-content;max-width:92%;
+}
+.combo-banner{
+  display:inline-flex;align-items:center;gap:7px;padding:6px 14px;border-radius:999px;
+  background:var(--cb-bg);border:2.5px solid var(--cb-c);color:#fff;
+  box-shadow:0 10px 26px #000b,0 0 22px var(--cb-c);
+  animation:comboPop .26s cubic-bezier(.18,1.35,.35,1);
+}
+.combo-banner.tier-2{padding:7px 16px}
+.combo-banner.tier-3,.combo-banner.tier-4{padding:8px 18px}
+.combo-banner.tier-5{padding:9px 20px;box-shadow:0 12px 30px #000c,0 0 32px #fff2a8cc}
+@keyframes comboPop{
+  0%{transform:translateY(-10px) scale(.72);opacity:0}
+  100%{transform:translateY(0) scale(1);opacity:1}
+}
+.cb-ico{font-size:1.1rem;line-height:1}
+.cb-label{
+  font:400 1.02rem/1 Bungee,Impact,sans-serif;letter-spacing:.05em;color:var(--cb-c);
+  text-shadow:0 2px 0 #1f0e05,0 0 10px var(--cb-c);
+}
+.combo-banner.tier-3 .cb-label,.combo-banner.tier-4 .cb-label{font-size:1.14rem}
+.combo-banner.tier-5 .cb-label{font-size:1.24rem}
+.cb-cnt{
+  font:800 .8rem/1 "Chakra Petch",monospace;background:#1a0d06cc;color:#fff;
+  border:1.5px solid var(--cb-c);border-radius:999px;padding:2px 7px;
+}
+.cb-who{font-size:.72rem;font-weight:700;color:#fff3d6cc;white-space:nowrap}
+.combo-pill{
+  font:800 .68rem/1 "Chakra Petch",monospace;color:var(--cb-c);
+  background:#2d150a;border:1.5px solid var(--cb-c);border-radius:999px;padding:2px 6px;white-space:nowrap;
+}
 .sq{
   position:relative;display:flex;align-items:center;justify-content:center;
   box-shadow:inset 1px 1px 0 #fff4,inset -2px -2px 0 #0003;

@@ -4,6 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import WebSocket from 'ws';
+import * as C from '../shared/combo';
 import * as E from '../shared/engine';
 import * as M from '../shared/missions';
 import * as R from '../shared/ranks';
@@ -327,6 +328,45 @@ t(
     prog2500.rank.id === 'light_speed_master' &&
     prog2500.next === null &&
     prog2500.pct === 100
+);
+
+// 5f. Phase 15: Combo Indicator System (Double Cap -> Deca Cap max)
+const expectedCombos: [number, string | null][] = [
+  [1, null],
+  [2, 'Double Cap'],
+  [3, 'Triple Cap'],
+  [4, 'Quadra Cap'],
+  [5, 'Penta Cap'],
+  [6, 'Hexa Cap'],
+  [7, 'Hepta Cap'],
+  [8, 'Octa Cap'],
+  [9, 'Nona Cap'],
+  [10, 'Deca Cap'],
+  [11, 'Deca Cap'],
+  [15, 'Deca Cap'],
+];
+t(
+  'combo: names match exact progression and cap strictly at Deca Cap (10+)',
+  expectedCombos.every(([n, lbl]) => (C.getComboInfo(n)?.label ?? null) === lbl)
+);
+
+const cmb = C.freshCombos();
+const c1 = C.recordComboMove(cmb, 'w', true, 0, 1000);
+const cOpp = C.recordComboMove(cmb, 'b', true, 500, 1000); // opponent move must not break White's combo
+const c2 = C.recordComboMove(cmb, 'w', true, 2000, 1000);
+const c3 = C.recordComboMove(cmb, 'w', true, 4000, 1000);
+const cReset = C.recordComboMove(cmb, 'w', false, 5500, 1000);
+const cAfterReset = C.recordComboMove(cmb, 'w', true, 7000, 1000);
+t(
+  'combo: consecutive captures escalate, opponent moves do not interrupt, quiet move resets',
+  c1 === null &&
+    cOpp === null &&
+    c2?.label === 'Double Cap' &&
+    c3?.label === 'Triple Cap' &&
+    cReset === null &&
+    cmb.w.count === 1 &&
+    cAfterReset === null &&
+    cmb.w.best === 3
 );
 
 // 6. Glicko-1 update math

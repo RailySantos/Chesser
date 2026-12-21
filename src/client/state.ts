@@ -1,3 +1,4 @@
+import { freshCombos, type MatchCombos } from '../shared/combo';
 import type { Color, GameState } from '../shared/types';
 import { DEFAULT_OPT, DEFAULT_PROFILE } from './data';
 import type {
@@ -39,6 +40,7 @@ export interface AppState {
   LB_QUERY: string;
   AV_TAB: AvatarCategory;
   MATCH_MIN_DIFF: number;
+  COMBO: MatchCombos;
 }
 
 const AI_DELAY_MS: Record<Difficulty, number> = {
@@ -75,6 +77,7 @@ export const app: AppState = {
   LB_QUERY: '',
   AV_TAB: 'legends',
   MATCH_MIN_DIFF: 0,
+  COMBO: freshCombos(),
 };
 
 export function $<T extends HTMLElement = HTMLElement>(id: string): T | null {

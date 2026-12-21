@@ -1,12 +1,13 @@
+import { freshCombos, recordComboMove } from '../shared/combo';
 import { fresh, freezeDurationForCd, legal, sqn, tryMove } from '../shared/engine';
 import type { Color, PromoPiece } from '../shared/types';
 import { aiPick } from './ai';
 import { calcMaterial } from './analysis';
-import { AU, sfx } from './audio';
+import { AU, playComboSfx, sfx } from './audio';
 import { recordMatchMissions } from './missions';
 import { closePromoPicker, openPromoPicker, showMatchSummary, updateMenuProfilePill } from './modals';
 import { MAX_PREMOVES, projectQueue } from './premove';
-import { fxMove, render } from './render';
+import { fxMove, render, showComboCallout } from './render';
 import { app, $, canInteractSide, cardElFor, say } from './state';
 import { saveStorage } from './storage';
 
@@ -86,7 +87,13 @@ export function execMove(
   const curMat = calcMaterial(S);
   const myDiff = mySide === 'w' ? curMat.diff : -curMat.diff;
   if (myDiff < app.MATCH_MIN_DIFF) app.MATCH_MIN_DIFF = myDiff;
+  const lastEntry = S.hist[S.hist.length - 1];
+  const comboInfo = recordComboMove(app.COMBO, c, !!lastEntry?.cap, now, S.cd);
   fxMove(c, from, to, c0, wasPremove);
+  if (comboInfo) {
+    showComboCallout(c, comboInfo);
+    setTimeout(() => playComboSfx(comboInfo.count, app.OPT.uiSfx), 90);
+  }
   if (!hadFreeze && S.supreme?.freeze) {
     const fz = S.supreme.freeze;
     app.Q[fz.frozen] = [];
@@ -176,6 +183,9 @@ export function startMatch(): void {
   app.Q = { w: [], b: [] };
   app.AI.t = 0;
   app.MATCH_MIN_DIFF = 0;
+  app.COMBO = freshCombos();
+  const cfx = $('combo-fx');
+  if (cfx) cfx.innerHTML = '';
   closePromoPicker();
   app.MODE = {
     ai: app.SET.vs ? (app.SET.me === 'w' ? 'b' : 'w') : null,
