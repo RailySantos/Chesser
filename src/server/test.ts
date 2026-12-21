@@ -89,6 +89,62 @@ t(
   E.tryMove(T, 'w', 60, 62, 0).ok && T.b[62] === 'wK' && T.b[61] === 'wR'
 );
 
+// 5b. Phase 5: King-removal & draw detection
+T = E.fresh(0, 1000);
+T.b.fill(null);
+T.b[60] = 'wQ';
+T.b[4] = 'bR';
+t(
+  'both kings missing triggers draw',
+  E.evaluateGameEnd(T) && T.status === 'over' && T.winner === null && T.why === 'kings-removed'
+);
+
+T = E.fresh(0, 1000);
+T.b.fill(null);
+T.b[60] = 'wK';
+T.b[4] = 'bR';
+t(
+  'one king missing awards win to remaining king',
+  E.evaluateGameEnd(T) && T.status === 'over' && T.winner === 'w' && T.why === 'king-captured'
+);
+
+T = E.fresh(0, 1000);
+T.b.fill(null);
+T.b[60] = 'wK';
+T.b[4] = 'bK';
+t(
+  'K vs K insufficient material draw',
+  E.evaluateGameEnd(T) && T.status === 'over' && T.winner === null && T.why === 'insufficient'
+);
+
+T = E.fresh(0, 1000);
+T.b.fill(null);
+T.b[60] = 'wK';
+T.b[58] = 'wB';
+T.b[4] = 'bK';
+T.b[2] = 'bB';
+t(
+  'opposite-color bishops do not falsely draw',
+  !E.evaluateGameEnd(T) && T.status === 'play'
+);
+
+T = E.fresh(0, 1000);
+E.tryMove(T, 'w', 62, 45, 0);
+E.tryMove(T, 'w', 45, 62, 1000);
+E.tryMove(T, 'w', 62, 45, 2000);
+E.tryMove(T, 'w', 45, 62, 3000);
+t(
+  'threefold position repetition triggers draw',
+  T.status === 'over' && T.winner === null && T.why === 'repetition'
+);
+
+T = E.fresh(0, 1000);
+T.noProgress = 100;
+t(
+  '100 quiet moves triggers draw',
+  E.evaluateGameEnd(T) && T.status === 'over' && T.winner === null && T.why === 'fifty-move'
+);
+
 // 6. Glicko-1 update math
 const a = G.update({ rating: 1500, rd: 200 }, { rating: 1700, rd: 100 }, 1);
 const b = G.update({ rating: 1500, rd: 200 }, { rating: 1300, rd: 100 }, 1);

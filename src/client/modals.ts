@@ -1,3 +1,4 @@
+import { formatEndReason } from '../shared/engine';
 import {
   NM,
   PROMO_PIECES,
@@ -272,10 +273,12 @@ export function showMatchSummary(dur: number): void {
     ? 'DRAW'
     : S.why === 'resign'
       ? `${w === 'w' ? 'WHITE' : 'BLACK'} WINS!`
-      : `CHECKMATE!<br>${w === 'w' ? 'WHITE' : 'BLACK'} WINS`;
+      : S.why === 'king-captured'
+        ? `${w === 'w' ? 'WHITE' : 'BLACK'} WINS!`
+        : `CHECKMATE!<br>${w === 'w' ? 'WHITE' : 'BLACK'} WINS`;
   const sub = !w
-    ? 'Stalemate — no legal moves remaining.'
-    : `Winner: <b>${escHtml(app.P[w])}</b> (${w === 'w' ? 'White' : 'Black'}) · Loser: ${escHtml(app.P[l])}`;
+    ? escHtml(formatEndReason(S.why))
+    : `Winner: <b>${escHtml(app.P[w])}</b> (${w === 'w' ? 'White' : 'Black'}) · Loser: ${escHtml(app.P[l])}<br><small style="color:var(--mu)">${escHtml(formatEndReason(S.why))}</small>`;
 
   modal(`<p class="win">${title}</p>
     <p style="text-align:center">${sub}</p>
@@ -302,7 +305,7 @@ export function shareMatchResult(): void {
   const mat = calcMaterial(S);
   const outcome = S.winner
     ? `${app.P[S.winner]} defeated ${app.P[S.winner === 'w' ? 'b' : 'w']} (${S.why})`
-    : 'Draw (stalemate)';
+    : formatEndReason(S.why);
   const txt = `CHESSER — Real-Time Battle Chess\n${outcome}\nDuration: ${fmtTime(S.durMs || 0)} | Moves: ${S.hist.length} | Captures: ${S.cap.w.length}-${S.cap.b.length} | Material: ${mat.w}-${mat.b}`;
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard

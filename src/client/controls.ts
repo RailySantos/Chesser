@@ -164,6 +164,8 @@ export function startMatch(): void {
 export function finishLocalGame(): void {
   const S = app.S;
   if (!S) return;
+  app.Q = { w: null, b: null };
+  app.PENDING_PROMO = null;
   const dur = Math.max(1000, Math.round(performance.now() - S.t0));
   S.durMs = dur;
 

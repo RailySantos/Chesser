@@ -4,7 +4,16 @@ export type PromoPiece = 'Q' | 'R' | 'B' | 'N';
 export type PieceCode = `${Color}${PieceType}`;
 export type CastleSide = 'K' | 'Q';
 export type GameStatus = 'play' | 'over';
-export type GameEndReason = 'mate' | 'stale' | 'resign' | 'abandoned';
+export type GameEndReason =
+  | 'mate'
+  | 'stale'
+  | 'resign'
+  | 'abandoned'
+  | 'kings-removed'
+  | 'king-captured'
+  | 'insufficient'
+  | 'repetition'
+  | 'fifty-move';
 export type MoveRejectReason = 'over' | 'piece' | 'cooldown' | 'recovering' | 'illegal';
 
 export const F = 'abcdefgh';
@@ -139,6 +148,8 @@ export interface GameState {
   last: number[];
   t0: number;
   durMs?: number;
+  noProgress?: number;
+  posCounts?: Record<string, number>;
 }
 
 export type MoveResult =

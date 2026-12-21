@@ -377,7 +377,17 @@ export function render(): void {
           ? 'CHECKMATE!'
           : S.why === 'resign'
             ? 'RESIGNATION'
-            : 'DRAW'
+            : S.why === 'king-captured'
+              ? 'KING REMOVED!'
+              : S.why === 'insufficient'
+                ? 'DRAW — INSUFFICIENT'
+                : S.why === 'repetition'
+                  ? 'DRAW — REPETITION'
+                  : S.why === 'fifty-move'
+                    ? 'DRAW — NO PROGRESS'
+                    : S.why === 'kings-removed'
+                      ? 'DRAW — KINGS REMOVED'
+                      : 'DRAW — STALEMATE'
         : cks.join(' · ') || 'In Play — No Turns';
     stEl.className = 'status-pill' + (cks.length && S.status === 'play' ? ' in-check' : '');
   }

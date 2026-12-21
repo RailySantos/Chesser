@@ -26,7 +26,7 @@ export function fresh(now: number, cd: number): GameState {
     b[48 + c] = 'wP';
     b[56 + c] = `w${bk[c]}` as PieceCode;
   }
-  return {
+  const state: GameState = {
     b,
     rights: { wK: 1, wQ: 1, bK: 1, bQ: 1 },
     ep: null,
@@ -44,7 +44,143 @@ export function fresh(now: number, cd: number): GameState {
     selAt: { w: 0, b: 0 },
     last: [],
     t0: now,
+    noProgress: 0,
+    posCounts: {},
   };
+  const key = positionKey(state);
+  state.posCounts![key] = 1;
+  return state;
+}
+
+export function positionKey(S: BoardSnapshot): string {
+  const board = S.b.map((p) => p ?? '.').join('');
+  const rights = `${S.rights.wK}${S.rights.wQ}${S.rights.bK}${S.rights.bQ}`;
+  const ep = S.ep ? `${S.ep.to}${S.ep.c}` : '-';
+  return `${board}|${rights}|${ep}`;
+}
+
+export function isInsufficientMaterial(S: BoardSnapshot): boolean {
+  const minors: { c: Color; t: 'B' | 'N'; sq: number }[] = [];
+  for (let i = 0; i < 64; i++) {
+    const p = S.b[i];
+    if (!p) continue;
+    const t = p[1] as PieceType;
+    if (t === 'K') continue;
+    if (t === 'P' || t === 'R' || t === 'Q') return false;
+    minors.push({ c: p[0] as Color, t, sq: i });
+    if (minors.length > 2) return false;
+  }
+  // K vs K, K+B vs K, or K+N vs K
+  if (minors.length <= 1) return true;
+  // K+B vs K+B on same-colored squares cannot produce checkmate
+  const [a, b] = minors;
+  if (a.t === 'B' && b.t === 'B' && a.c !== b.c) {
+    const colorA = ((a.sq >> 3) + (a.sq & 7)) & 1;
+    const colorB = ((b.sq >> 3) + (b.sq & 7)) & 1;
+    return colorA === colorB;
+  }
+  return false;
+}
+
+export function formatEndReason(why?: string): string {
+  switch (why) {
+    case 'mate':
+      return 'Checkmate — king has no legal escape.';
+    case 'resign':
+      return 'Victory by resignation.';
+    case 'abandoned':
+      return 'Victory by opponent disconnect.';
+    case 'king-captured':
+      return 'King removed from the board.';
+    case 'kings-removed':
+      return 'Draw — both kings were removed from the board.';
+    case 'stale':
+      return 'Stalemate — no legal moves remaining.';
+    case 'insufficient':
+      return 'Draw — insufficient material to deliver checkmate.';
+    case 'repetition':
+      return 'Draw — same board position repeated three times.';
+    case 'fifty-move':
+      return 'Draw — 100 consecutive moves without a capture or pawn move.';
+    default:
+      return 'Match ended in a draw.';
+  }
+}
+
+export function evaluateGameEnd(S: GameState): boolean {
+  if (S.status === 'over') return true;
+
+  // 1. King presence safety net (guarantees game can never hang with missing kings)
+  const wKingSq = S.b.indexOf('wK');
+  const bKingSq = S.b.indexOf('bK');
+  if (wKingSq < 0 && bKingSq < 0) {
+    S.status = 'over';
+    S.winner = null;
+    S.why = 'kings-removed';
+    return true;
+  }
+  if (wKingSq < 0 || bKingSq < 0) {
+    S.status = 'over';
+    S.winner = wKingSq >= 0 ? 'w' : 'b';
+    S.why = 'king-captured';
+    return true;
+  }
+
+  // 2. Refresh check flags
+  for (const k of ['w', 'b'] as const) {
+    S.check[k] = attacked(S, k === 'w' ? wKingSq : bKingSq, k === 'w' ? 'b' : 'w');
+  }
+
+  // 3. Checkmate first (prioritized over stalemate), then stalemate
+  const wCanMove = canMove(S, 'w');
+  const bCanMove = canMove(S, 'b');
+  if (!wCanMove && S.check.w) {
+    S.status = 'over';
+    S.winner = 'b';
+    S.why = 'mate';
+    return true;
+  }
+  if (!bCanMove && S.check.b) {
+    S.status = 'over';
+    S.winner = 'w';
+    S.why = 'mate';
+    return true;
+  }
+  if (!wCanMove || !bCanMove) {
+    S.status = 'over';
+    S.winner = null;
+    S.why = 'stale';
+    return true;
+  }
+
+  // 4. Mathematically forced insufficient material
+  if (isInsufficientMaterial(S)) {
+    S.status = 'over';
+    S.winner = null;
+    S.why = 'insufficient';
+    return true;
+  }
+
+  // 5. Threefold repetition (board + castling rights + en passant state)
+  if (S.posCounts) {
+    const key = positionKey(S);
+    if ((S.posCounts[key] || 0) >= 3) {
+      S.status = 'over';
+      S.winner = null;
+      S.why = 'repetition';
+      return true;
+    }
+  }
+
+  // 6. 100 consecutive quiet moves (no capture and no pawn move)
+  if ((S.noProgress || 0) >= 100) {
+    S.status = 'over';
+    S.winner = null;
+    S.why = 'fifty-move';
+    return true;
+  }
+
+  return false;
 }
 
 export function attacked(S: BoardSnapshot, sq: number, by: Color): boolean {
@@ -293,18 +429,17 @@ export function tryMove(
     S.checks[c]++;
   }
 
-  for (const k of ['w', 'b'] as const) {
-    if (!canMove(S, k)) {
-      S.status = 'over';
-      if (S.check[k]) {
-        S.winner = k === 'w' ? 'b' : 'w';
-        S.why = 'mate';
-      } else {
-        S.winner = null;
-        S.why = 'stale';
-      }
-    }
+  // Track no-progress counter & position repetition counts
+  if (cp || p[1] === 'P') {
+    S.noProgress = 0;
+  } else {
+    S.noProgress = (S.noProgress || 0) + 1;
   }
+  if (!S.posCounts) S.posCounts = {};
+  const pk = positionKey(S);
+  S.posCounts[pk] = (S.posCounts[pk] || 0) + 1;
+
+  evaluateGameEnd(S);
 
   return { ok: true };
 }
@@ -390,6 +525,60 @@ export function runSelfTest(
   T.b[63] = 'wR';
   T.b[4] = 'bK';
   ck('Kingside castling works', tryMove(T, 'w', 60, 62, 0).ok && T.b[62] === 'wK' && T.b[61] === 'wR');
+
+  // Phase 5: King safety termination & draw detection
+  T = fresh(0, 1000);
+  T.b.fill(null);
+  T.b[60] = 'wQ';
+  T.b[4] = 'bR';
+  ck('Both kings missing triggers immediate draw', evaluateGameEnd(T) && T.status === 'over' && T.winner === null && T.why === 'kings-removed');
+
+  T = fresh(0, 1000);
+  T.b.fill(null);
+  T.b[60] = 'wK';
+  T.b[4] = 'bR';
+  ck('One king missing awards win to remaining king', evaluateGameEnd(T) && T.status === 'over' && T.winner === 'w' && T.why === 'king-captured');
+
+  T = fresh(0, 1000);
+  T.b.fill(null);
+  T.b[60] = 'wK';
+  T.b[4] = 'bK';
+  ck('K vs K triggers insufficient material draw', evaluateGameEnd(T) && T.status === 'over' && T.winner === null && T.why === 'insufficient');
+
+  T = fresh(0, 1000);
+  T.b.fill(null);
+  T.b[60] = 'wK';
+  T.b[58] = 'wB'; // c1 (dark)
+  T.b[4] = 'bK';
+  T.b[5] = 'bB'; // f8 (dark square, same color as c1)
+  ck('Same-color bishops K+B vs K+B draws', evaluateGameEnd(T) && T.why === 'insufficient');
+
+  T = fresh(0, 1000);
+  T.b.fill(null);
+  T.b[60] = 'wK';
+  T.b[58] = 'wB'; // c1 (dark)
+  T.b[4] = 'bK';
+  T.b[2] = 'bB'; // c8 (light)
+  ck('Opposite-color bishops K+B vs K+B continues', !evaluateGameEnd(T) && T.status === 'play');
+
+  T = fresh(0, 1000);
+  T.b.fill(null);
+  T.b[60] = 'wK';
+  T.b[48] = 'wP';
+  T.b[4] = 'bK';
+  ck('K+P vs K continues (not a draw)', !evaluateGameEnd(T) && T.status === 'play');
+
+  T = fresh(0, 1000);
+  // Repeat start position via Ng1-f3 and Nf3-g1 twice
+  tryMove(T, 'w', 62, 45, 0);
+  tryMove(T, 'w', 45, 62, 1000);
+  tryMove(T, 'w', 62, 45, 2000);
+  tryMove(T, 'w', 45, 62, 3000);
+  ck('Threefold position repetition triggers draw', T.status === 'over' && T.winner === null && T.why === 'repetition');
+
+  T = fresh(0, 1000);
+  T.noProgress = 100;
+  ck('100 quiet moves triggers draw', evaluateGameEnd(T) && T.status === 'over' && T.winner === null && T.why === 'fifty-move');
 
   return R;
 }
