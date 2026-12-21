@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: chesser-server
+    runtime: node
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL   # paste your Postgres connection string
+        sync: false
+      - key: CORS_ORIGIN    # your Vercel URL, e.g. https://chesser.vercel.app
+        sync: false
+      - key: PGSSL
+        value: "1"

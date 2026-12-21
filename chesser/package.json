@@ -1,0 +1,3 @@
+{"name":"chesser","version":"1.0.0","private":true,"description":"CHESSER - Real-Time Battle Chess","engines":{"node":">=18"},
+ "scripts":{"sync-engine":"node scripts/sync-engine.js","start":"node server/index.js","dev":"node server/index.js","test":"node scripts/sync-engine.js && node server/test.js"},
+ "dependencies":{"pg":"^8.11.0","ws":"^8.17.0"}}
