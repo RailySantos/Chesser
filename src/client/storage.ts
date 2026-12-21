@@ -1,3 +1,9 @@
+import {
+  defaultMissionProgress,
+  ensureMissionDay,
+  utcDayKey,
+  type MissionProgressData,
+} from '../shared/missions';
 import { isAvatarId } from '../shared/types';
 import { AU } from './audio';
 import { app } from './state';
@@ -66,6 +72,17 @@ export function loadStorage(): void {
     if (typeof app.PROF.name !== 'string' || !app.PROF.name.trim()) {
       app.PROF.name = 'Player 1';
     }
+    const baseM = defaultMissionProgress();
+    const rawM: Partial<MissionProgressData> =
+      pr.missions && typeof pr.missions === 'object' ? pr.missions : {};
+    app.PROF.missions = {
+      ...baseM,
+      ...rawM,
+      daily: { ...baseM.daily, ...(rawM.daily || {}) },
+      claimed: { ...(rawM.claimed || {}) },
+      unlockedTitles: Array.isArray(rawM.unlockedTitles) ? [...rawM.unlockedTitles] : [],
+    };
+    ensureMissionDay(app.PROF.missions, utcDayKey());
   } catch {
     // Ignore corrupt localStorage profile
   }

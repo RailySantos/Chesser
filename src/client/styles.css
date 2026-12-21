@@ -360,6 +360,44 @@ body.mode-supreme .match-bar{border-color:#c98a38}
 }
 .nav-tile .btn-ico{color:var(--gold)}
 .nav-soon{position:relative}
+.nav-missions{position:relative}
+.nav-badge{
+  position:absolute;top:5px;right:7px;min-width:19px;height:19px;padding:0 5px;
+  border-radius:999px;background:linear-gradient(180deg,#ffdb66,#e09b1a);color:#2d1605;
+  border:1.5px solid #fff5cc;font:800 .7rem/16px "Chakra Petch",sans-serif;text-align:center;
+  box-shadow:0 2px 6px #0008;
+}
+
+/* Missions & Achievements Progression */
+.mis-summary{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px}
+.mis-subbar{
+  font-size:.78rem;color:var(--mu);background:#28160c;border:1.5px solid #754d2b;
+  border-radius:10px;padding:6px 10px;margin:4px 0 10px;
+}
+.mis-list{display:flex;flex-direction:column;gap:8px}
+.mis-card{
+  display:flex;align-items:center;gap:11px;padding:10px 12px;border-radius:13px;
+  background:var(--panel-3);border:2px solid #754d2b;transition:border-color .15s,box-shadow .15s;
+}
+.mis-card.is-ready{border-color:var(--gold);box-shadow:0 0 14px #f3cd6333}
+.mis-card.is-claimed{opacity:.78;border-color:#4b7f48}
+.mis-ico{
+  width:38px;height:38px;border-radius:11px;flex-shrink:0;
+  background:#462b17;border:1.5px solid #8a5c34;display:flex;align-items:center;justify-content:center;
+  font-size:1.25rem;
+}
+.mis-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.mis-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.mis-top b{font-size:.9rem;color:#fff6e5}
+.mis-body small{font-size:.76rem;color:var(--mu)}
+.mis-bar{height:7px;background:#1e1108;border-radius:999px;overflow:hidden;border:1px solid #6b4525;margin-top:2px}
+.mis-bar i{display:block;height:100%;background:linear-gradient(90deg,#e09c2b,#f7dc7a);transition:width .25s ease}
+.mis-card.is-claimed .mis-bar i{background:linear-gradient(90deg,#3da858,#72db89)}
+.mis-foot{font-size:.73rem;color:var(--gold-hi)}
+.mis-prog-txt{font:700 .78rem/1 "Chakra Petch",monospace;color:var(--cream)}
+.mis-done{font:700 .76rem/1 "Chakra Petch",monospace;color:#7de092}
+.mis-claim-btn{padding:.32em .8em!important;font-size:.76rem!important;min-height:auto!important}
+.title-chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px}
 .soon-pill{
   position:absolute;top:5px;right:6px;
   font-size:.6rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;

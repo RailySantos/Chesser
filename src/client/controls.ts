@@ -1,7 +1,9 @@
 import { fresh, freezeDurationForCd, legal, sqn, tryMove } from '../shared/engine';
 import type { Color, PromoPiece } from '../shared/types';
 import { aiPick } from './ai';
+import { calcMaterial } from './analysis';
 import { AU, sfx } from './audio';
+import { recordMatchMissions } from './missions';
 import { closePromoPicker, openPromoPicker, showMatchSummary, updateMenuProfilePill } from './modals';
 import { MAX_PREMOVES, projectQueue } from './premove';
 import { fxMove, render } from './render';
@@ -80,6 +82,10 @@ export function execMove(
     return false;
   }
   if (wasPremove) sfx('premoveExec', app.OPT.uiSfx);
+  const mySide: Color = app.MODE.ai ? (app.MODE.ai === 'w' ? 'b' : 'w') : 'w';
+  const curMat = calcMaterial(S);
+  const myDiff = mySide === 'w' ? curMat.diff : -curMat.diff;
+  if (myDiff < app.MATCH_MIN_DIFF) app.MATCH_MIN_DIFF = myDiff;
   fxMove(c, from, to, c0, wasPremove);
   if (!hadFreeze && S.supreme?.freeze) {
     const fz = S.supreme.freeze;
@@ -169,6 +175,7 @@ export function startMatch(): void {
   app.RD = { w: 1, b: 1 };
   app.Q = { w: [], b: [] };
   app.AI.t = 0;
+  app.MATCH_MIN_DIFF = 0;
   closePromoPicker();
   app.MODE = {
     ai: app.SET.vs ? (app.SET.me === 'w' ? 'b' : 'w') : null,
@@ -253,6 +260,19 @@ export function finishLocalGame(): void {
     },
     ...(app.PROF.recent || []),
   ].slice(0, 30);
+
+  const endMat = calcMaterial(S);
+  const endDiff = mySide === 'w' ? endMat.diff : -endMat.diff;
+  recordMatchMissions({
+    won: res === 'W',
+    isSupreme: S.mode === 'supreme',
+    captures: S.cap[mySide].length,
+    checks: S.checks[mySide] || 0,
+    piecesLost: S.cap[oppSide].length,
+    minMatDiff: app.MATCH_MIN_DIFF,
+    endMatDiff: endDiff,
+    freezesTriggered: S.supreme?.freezesCount[mySide] || 0,
+  });
 
   saveStorage();
   updateMenuProfilePill();

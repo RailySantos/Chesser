@@ -38,6 +38,7 @@ export interface AppState {
   LB_SORT: 'rating' | 'peak';
   LB_QUERY: string;
   AV_TAB: AvatarCategory;
+  MATCH_MIN_DIFF: number;
 }
 
 const AI_DELAY_MS: Record<Difficulty, number> = {
@@ -73,6 +74,7 @@ export const app: AppState = {
   LB_SORT: 'rating',
   LB_QUERY: '',
   AV_TAB: 'legends',
+  MATCH_MIN_DIFF: 0,
 };
 
 export function $<T extends HTMLElement = HTMLElement>(id: string): T | null {

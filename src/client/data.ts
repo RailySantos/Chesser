@@ -1,3 +1,4 @@
+import { defaultMissionProgress } from '../shared/missions';
 import type { AvatarId, PieceType } from '../shared/types';
 import type {
   Achievement,
@@ -278,36 +279,100 @@ export const DEFAULT_PROFILE: LocalProfile = {
   bestStreak: 0,
   fastestWinMs: null,
   recent: [],
+  missions: defaultMissionProgress(),
 };
 
 export function getAchievements(
   prof: LocalProfile,
   fmtTime: (ms: number) => string
 ): Achievement[] {
+  const m = prof.missions || defaultMissionProgress();
   return [
     {
       id: 'first',
+      cat: 'starter',
       ico: '🏅',
       name: 'First Victory',
       desc: 'Win your first match',
       ok: prof.wins >= 1,
     },
     {
+      id: 'pb',
+      cat: 'starter',
+      ico: '⏱️',
+      name: 'Personal Best',
+      desc: prof.fastestWinMs
+        ? `Fastest win: ${fmtTime(prof.fastestWinMs)}`
+        : 'Win a match to set a record',
+      ok: !!prof.fastestWinMs,
+    },
+    {
+      id: 'dual_mode',
+      cat: 'starter',
+      ico: '★',
+      name: 'All-Rounder',
+      desc: 'Play both Classic & Chesser Supreme',
+      ok: m.classicGames >= 1 && m.supremeGames >= 1,
+    },
+    {
       id: 'ten',
+      cat: 'starter',
       ico: '🔥',
       name: '10 Wins',
       desc: 'Reach 10 total victories',
       ok: prof.wins >= 10,
     },
     {
+      id: 'cap25',
+      cat: 'combat',
+      ico: '🗡️',
+      name: 'Capture Specialist',
+      desc: 'Capture 25 enemy pieces',
+      ok: prof.captures >= 25,
+    },
+    {
       id: 'caps',
+      cat: 'combat',
       ico: '⚔️',
       name: '100 Captures',
       desc: 'Capture 100 enemy pieces',
       ok: prof.captures >= 100,
     },
     {
+      id: 'checks20',
+      cat: 'combat',
+      ico: '⚡',
+      name: 'Relentless Pressure',
+      desc: 'Deliver 20 lifetime checks',
+      ok: m.checksTotal >= 20,
+    },
+    {
+      id: 'mat_dom',
+      cat: 'combat',
+      ico: '💎',
+      name: 'Material Dominance',
+      desc: 'Win a match ahead by 10+ material',
+      ok: m.matDomWins >= 1,
+    },
+    {
+      id: 'supreme_win',
+      cat: 'survival',
+      ico: '🛡️',
+      name: 'Survival Expert',
+      desc: 'Win a Chesser Supreme match',
+      ok: m.supremeWins >= 1,
+    },
+    {
+      id: 'icebreaker',
+      cat: 'survival',
+      ico: '❄️',
+      name: 'Icebreaker',
+      desc: 'Trigger a Checkmate Freeze in Supreme',
+      ok: m.freezesTriggered >= 1,
+    },
+    {
       id: 'mate',
+      cat: 'mastery',
       ico: '👑',
       name: 'Checkmate Master',
       desc: 'Win 5 games by checkmate',
@@ -315,19 +380,27 @@ export function getAchievements(
     },
     {
       id: 'streak',
-      ico: '⚡',
-      name: 'Winning Streak',
+      cat: 'mastery',
+      ico: '🔥',
+      name: 'Perfect Streak',
       desc: 'Win 3 games in a row',
       ok: (prof.bestStreak || 0) >= 3,
     },
     {
-      id: 'pb',
-      ico: '⏱️',
-      name: 'Personal Best',
-      desc: prof.fastestWinMs
-        ? `Fastest win: ${fmtTime(prof.fastestWinMs)}`
-        : 'Win a match to set a record',
-      ok: !!prof.fastestWinMs,
+      id: 'comeback',
+      cat: 'mastery',
+      ico: '🦅',
+      name: 'Comeback Victory',
+      desc: 'Win after trailing by 3+ material',
+      ok: m.comebacks >= 1,
+    },
+    {
+      id: 'clean_win',
+      cat: 'mastery',
+      ico: '✨',
+      name: 'Surgical Victory',
+      desc: 'Win a match losing 5 or fewer pieces',
+      ok: m.cleanWins >= 1,
     },
   ];
 }

@@ -233,6 +233,12 @@ async function main(): Promise<void> {
         return;
       }
 
+      if (u.pathname === '/api/time' && req.method === 'GET') {
+        const serverNow = Date.now();
+        json(res, 200, { serverNow, utcDay: new Date(serverNow).toISOString().slice(0, 10) });
+        return;
+      }
+
       if (u.pathname === '/api/guest' && req.method === 'POST') {
         const b = await readBody(req);
         const p = newPlayer(b.name, b.avatar);

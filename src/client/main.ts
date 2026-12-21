@@ -36,6 +36,12 @@ import {
   sendFriendRequest,
   viewFriendProfile,
 } from './friends';
+import {
+  handleClaimMission,
+  openMissions,
+  syncServerDay,
+  updateMissionBadge,
+} from './missions';
 import { getTutorialStep, runCooldownDemo } from './tutorial';
 import type { AnimMode, BoardTheme, Difficulty, PieceTheme, ThreatMode } from './types';
 
@@ -274,6 +280,29 @@ function bindGlobalEvents(): void {
       return;
     }
 
+    if (t.dataset.mistab === 'daily' || t.dataset.mistab === 'career' || t.dataset.mistab === 'achievements') {
+      sfx('tab', app.OPT.uiSfx);
+      openMissions(t.dataset.mistab);
+      return;
+    }
+
+    if (t.dataset.claim) {
+      handleClaimMission(t.dataset.claim);
+      return;
+    }
+
+    if (t.dataset.title !== undefined) {
+      const nextTitle = t.dataset.title || null;
+      if (!nextTitle || app.PROF.missions.unlockedTitles.includes(nextTitle)) {
+        app.PROF.missions.equippedTitle = nextTitle;
+        saveStorage();
+        sfx('avatarPick', app.OPT.uiSfx);
+        updateMenuProfilePill();
+        openProfile(true);
+      }
+      return;
+    }
+
     if (t.dataset.avtab === 'legends' || t.dataset.avtab === 'pieces' || t.dataset.avtab === 'speed') {
       const nm = $<HTMLInputElement>('prof-name');
       if (nm) app.PROF.name = nm.value.trim().slice(0, 16) || app.PROF.name;
@@ -391,6 +420,9 @@ function bindGlobalEvents(): void {
     } else if (a === 'stats') {
       sfx('modalOpen', app.OPT.uiSfx);
       openStats();
+    } else if (a === 'missions') {
+      sfx('modalOpen', app.OPT.uiSfx);
+      openMissions();
     } else if (a === 'friends') {
       sfx('modalOpen', app.OPT.uiSfx);
       openFriends();
@@ -567,6 +599,8 @@ if (heroEl) {
     .join('');
 }
 updateMenuProfilePill();
+updateMissionBadge();
+void syncServerDay();
 bindBoardControls();
 bindGlobalEvents();
 setInterval(aiStep, 100);

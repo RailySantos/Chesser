@@ -5,6 +5,7 @@ import os from 'os';
 import path from 'path';
 import WebSocket from 'ws';
 import * as E from '../shared/engine';
+import * as M from '../shared/missions';
 import * as G from './glicko';
 import {
   ClientMsg,
@@ -240,6 +241,58 @@ t(
     T.why === 'stalled-siege'
 );
 
+// 5d. Phase 13: Missions, Daily Reset & Anti-Duplicate Claim
+const dayA = '2026-12-22';
+const dayB = '2026-12-23';
+const dmA1 = M.getDailyMissionsForDay(dayA);
+const dmA2 = M.getDailyMissionsForDay(dayA);
+t(
+  'missions: daily generator picks 3 distinct deterministic missions',
+  dmA1.length === 3 &&
+    new Set(dmA1.map((x) => x.id)).size === 3 &&
+    dmA1.map((x) => x.id).join(',') === dmA2.map((x) => x.id).join(',')
+);
+
+const mp = M.defaultMissionProgress(dayA);
+M.applyMatchToMissions(
+  mp,
+  { won: true, isSupreme: true, captures: 10, checks: 6, piecesLost: 3, minMatDiff: -4, endMatDiff: 12, freezesTriggered: 2 },
+  dayA
+);
+M.applyMatchToMissions(
+  mp,
+  { won: true, isSupreme: false, captures: 4, checks: 2, piecesLost: 2, minMatDiff: 0, endMatDiff: 6, freezesTriggered: 0 },
+  dayA
+);
+const firstDailyKey = M.missionClaimKey(dmA1[0], dayA);
+const claim1 = M.claimMissionReward(mp, { wins: 2, captures: 14, bestStreak: 2 }, firstDailyKey, dayA);
+const ptsAfter1 = mp.points;
+const claim2 = M.claimMissionReward(mp, { wins: 2, captures: 14, bestStreak: 2 }, firstDailyKey, dayA);
+t(
+  'missions: claim rewards once and blocks duplicate claim exploit',
+  claim1.ok && ptsAfter1 > 0 && !claim2.ok && mp.points === ptsAfter1
+);
+
+const careerDualKey = M.missionClaimKey(
+  M.CAREER_MISSIONS.find((x) => x.id === 'c_modes')!,
+  dayA
+);
+const careerClaim = M.claimMissionReward(mp, { wins: 2, captures: 14, bestStreak: 2 }, careerDualKey, dayA);
+t(
+  'missions: career claim unlocks cosmetic title',
+  careerClaim.ok && mp.unlockedTitles.includes('Supreme Challenger')
+);
+
+const didReset = M.ensureMissionDay(mp, dayB);
+t(
+  'missions: daily UTC reset clears daily counts while preserving career & titles',
+  didReset &&
+    mp.dailyDate === dayB &&
+    mp.daily.play === 0 &&
+    mp.unlockedTitles.includes('Supreme Challenger') &&
+    mp.claimed[careerDualKey] === true
+);
+
 // 6. Glicko-1 update math
 const a = G.update({ rating: 1500, rd: 200 }, { rating: 1700, rd: 100 }, 1);
 const b = G.update({ rating: 1500, rd: 200 }, { rating: 1300, rd: 100 }, 1);
@@ -337,6 +390,14 @@ async function runIntegration(): Promise<void> {
 
     const g1 = await guest('Ann');
     const g2 = await guest('Bob');
+
+    const timeRes = await fetch(`http://127.0.0.1:${port}/api/time`).then((r) =>
+      r.json() as Promise<{ serverNow: number; utcDay: string }>
+    );
+    t(
+      'server /api/time returns valid UTC day reference',
+      typeof timeRes.serverNow === 'number' && /^\d{4}-\d{2}-\d{2}$/.test(timeRes.utcDay)
+    );
     const A = await conn(g1);
     const B = await conn(g2);
 

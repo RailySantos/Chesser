@@ -31,7 +31,8 @@ export function updateMenuProfilePill(): void {
   if (!el) return;
   const wr = app.PROF.games ? Math.round((app.PROF.wins / app.PROF.games) * 100) : 0;
   const av = getAvatarDef(app.PROF.avatar);
-  el.innerHTML = `<span class="av-wrap">${avSvg(app.PROF.avatar, 32)}</span><span><div class="pname">${escHtml(app.PROF.name)}</div><div class="pmeta">${escHtml(av.title)} · ${app.PROF.rating ? `★ ${app.PROF.rating}` : `${app.PROF.wins}W-${app.PROF.losses}L (${wr}%)`}</div></span>`;
+  const titleLabel = app.PROF.missions?.equippedTitle || av.title;
+  el.innerHTML = `<span class="av-wrap">${avSvg(app.PROF.avatar, 32)}</span><span><div class="pname">${escHtml(app.PROF.name)}</div><div class="pmeta">${escHtml(titleLabel)} · ${app.PROF.rating ? `★ ${app.PROF.rating}` : `${app.PROF.wins}W-${app.PROF.losses}L (${wr}%)`}</div></span>`;
 }
 
 export function closePromoPicker(): void {
@@ -125,13 +126,23 @@ export function openProfile(preserveTab = false): void {
   ];
   const visibleAvatars = AVATARS.filter((a) => a.cat === app.AV_TAB);
 
+  const unlockedTitles = app.PROF.missions?.unlockedTitles || [];
+  const equippedTitle = app.PROF.missions?.equippedTitle || null;
+  const shownTitle = equippedTitle || curAv.title;
+  const titleSection = `<h3>Profile Title</h3>
+    <div class="title-chips">
+      <button type="button" class="sm ${!equippedTitle ? 'on' : 'ghost-btn'}" data-title="">Character Default (${escHtml(curAv.title)})</button>
+      ${unlockedTitles.map((t) => `<button type="button" class="sm ${equippedTitle === t ? 'on' : 'ghost-btn'}" data-title="${escHtml(t)}">★ ${escHtml(t)}</button>`).join('')}
+      ${!unlockedTitles.length ? '<small class="prof-note" style="margin:4px 0 0">Complete Career Missions to earn cosmetic titles!</small>' : ''}
+    </div>`;
+
   modal(`<h2>Player Profile</h2>
     <div class="prof-hero">
       <div class="prof-hero-av">${avSvg(app.PROF.avatar, 74)}</div>
       <div class="prof-hero-meta">
         <div class="prof-hero-badges">
           <span class="prof-rank-pill">${escHtml(rankBadge)}</span>
-          <span class="prof-char-pill">${escHtml(curAv.name)} · ${escHtml(curAv.title)}</span>
+          <span class="prof-char-pill">${escHtml(curAv.name)} · ${escHtml(shownTitle)}</span>
         </div>
         <label class="prof-label" for="prof-name">Username</label>
         <input id="prof-name" type="text" value="${escHtml(app.PROF.name)}" maxlength="16" placeholder="Enter your name">
@@ -144,9 +155,10 @@ export function openProfile(preserveTab = false): void {
     <div class="av-grid">
       ${visibleAvatars.map((a) => `<button type="button" class="av-tile ${app.PROF.avatar === a.id ? 'on' : ''}" data-av="${a.id}">${avSvg(a.id, 46)}<span class="av-name">${escHtml(a.name)}</span><small class="av-sub">${escHtml(a.title)}</small></button>`).join('')}
     </div>
+    ${titleSection}
     <div class="prof-ach-bar">
-      <span>Achievements: <b>${unlockedCount} / ${achs.length}</b> unlocked</span>
-      <button type="button" class="ghost-btn sm" data-a="stats">View Stats &amp; Badges</button>
+      <span>Achievements: <b>${unlockedCount} / ${achs.length}</b> · Medal Pts: <b>★ ${app.PROF.missions?.points || 0}</b></span>
+      <button type="button" class="ghost-btn sm" data-a="missions">Missions &amp; Badges</button>
     </div>
     <div class="kpi-grid">
       <div class="kpi"><small>Rating</small><b>${app.PROF.rating ? app.PROF.rating : 'Unrated'}</b></div>

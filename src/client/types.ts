@@ -7,6 +7,7 @@ import type {
   MoveHistoryEntry,
   PromoPiece,
 } from '../shared/types';
+import type { MissionProgressData } from '../shared/missions';
 
 export type AnimMode = 'full' | 'subtle' | 'off';
 export type BoardTheme = 'oak' | 'walnut' | 'maple';
@@ -55,6 +56,7 @@ export interface LocalProfile {
   bestStreak: number;
   fastestWinMs: number | null;
   recent: LocalRecentMatch[];
+  missions: MissionProgressData;
 }
 
 export interface MatchMode {
@@ -127,6 +129,7 @@ export interface Achievement {
   name: string;
   desc: string;
   ok: boolean;
+  cat?: 'starter' | 'combat' | 'survival' | 'mastery';
 }
 
 export type AvatarCategory = 'legends' | 'pieces' | 'speed';
