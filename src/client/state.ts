@@ -1,0 +1,135 @@
+import type { Color, GameState } from '../shared/types';
+import { DEFAULT_OPT, DEFAULT_PROFILE } from './data';
+import type {
+  AnimEntry,
+  Difficulty,
+  DragState,
+  LocalProfile,
+  MatchMode,
+  PendingPromo,
+  Premove,
+  SetupConfig,
+  VisualOptions,
+} from './types';
+
+export interface AppState {
+  S: GameState | null;
+  CD: number;
+  P: Record<Color, string>;
+  player2Name: string;
+  MODE: MatchMode;
+  SET: SetupConfig;
+  OPT: VisualOptions;
+  PROF: LocalProfile;
+  FLIP: boolean;
+  AN: Record<number, AnimEntry>;
+  RD: Record<Color, number>;
+  Q: Record<Color, Premove | null>;
+  PENDING_PROMO: PendingPromo | null;
+  LAST_THREAT_SFX: number;
+  LAST_HOVER_SFX: number;
+  AI: {
+    t: number;
+    d: () => number;
+  };
+  DR: DragState | null;
+  DT: number;
+  LB_SORT: 'rating' | 'peak';
+  LB_QUERY: string;
+}
+
+const AI_DELAY_MS: Record<Difficulty, number> = {
+  easy: 900,
+  medium: 580,
+  hard: 340,
+};
+
+export const app: AppState = {
+  S: null,
+  CD: 1000,
+  P: { w: 'Player 1', b: 'Player 2' },
+  player2Name: 'Player 2',
+  MODE: { ai: null, lv: 'medium', ranked: false },
+  SET: { vs: 1, lv: 'medium', me: 'w', ranked: false },
+  OPT: { ...DEFAULT_OPT },
+  PROF: { ...DEFAULT_PROFILE, recent: [] },
+  FLIP: false,
+  AN: {},
+  RD: { w: 1, b: 1 },
+  Q: { w: null, b: null },
+  PENDING_PROMO: null,
+  LAST_THREAT_SFX: 0,
+  LAST_HOVER_SFX: 0,
+  AI: {
+    t: 0,
+    d(): number {
+      return (AI_DELAY_MS[app.MODE.lv] || 580) + Math.random() * 360;
+    },
+  },
+  DR: null,
+  DT: 0,
+  LB_SORT: 'rating',
+  LB_QUERY: '',
+};
+
+export function $<T extends HTMLElement = HTMLElement>(id: string): T | null {
+  return document.getElementById(id) as T | null;
+}
+
+export function escHtml(s: unknown): string {
+  const map: Record<string, string> = {
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  };
+  return String(s ?? '').replace(/[&<>"']/g, (c) => map[c]);
+}
+
+export function fmtTime(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+let msgTimer: ReturnType<typeof setTimeout> | null = null;
+export function say(text: string): void {
+  const el = $('msg');
+  if (!el) return;
+  el.textContent = text;
+  if (msgTimer !== null) clearTimeout(msgTimer);
+  msgTimer = setTimeout(() => {
+    const cur = $('msg');
+    if (cur) cur.textContent = '';
+  }, 1800);
+}
+
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+export function toast(text: string): void {
+  const el = $('toast');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.add('show');
+  if (toastTimer !== null) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    const cur = $('toast');
+    if (cur) cur.classList.remove('show');
+  }, 2200);
+}
+
+export function applyVisualPrefs(): void {
+  document.body.dataset.board = app.OPT.board;
+  document.body.dataset.pieces = app.OPT.pieces;
+  document.body.classList.toggle('noanim', app.OPT.anim === 'off');
+  document.body.classList.toggle('subtleanim', app.OPT.anim === 'subtle');
+  document.body.classList.toggle('custom-cursor', !!app.OPT.cursor);
+}
+
+export function cardElFor(color: Color): HTMLElement | null {
+  const topColor: Color = app.FLIP ? 'w' : 'b';
+  return $(color === topColor ? 'card-top' : 'card-bot');
+}
+
+export function canInteractSide(color: Color): boolean {
+  return !app.MODE.ai || color !== app.MODE.ai;
+}

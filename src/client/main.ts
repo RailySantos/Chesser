@@ -1,0 +1,409 @@
+import './styles.css';
+import { runSelfTest } from '../shared/engine';
+import { isAvatarId, isPromoPiece, type Color } from '../shared/types';
+import { aiPick } from './ai';
+import { AU, sfx, type SfxName } from './audio';
+import {
+  aiStep,
+  bindBoardControls,
+  cancelPremove,
+  execMove,
+  finishLocalGame,
+  startMatch,
+} from './controls';
+import { pc } from './data';
+import {
+  closeModal,
+  modal,
+  openHow,
+  openLeaderboard,
+  openProfile,
+  openSettings,
+  openSetup,
+  openStats,
+  refreshLeaderboardBody,
+  shareMatchResult,
+  updateMenuProfilePill,
+} from './modals';
+import { render } from './render';
+import { app, $, applyVisualPrefs, cardElFor, fmtTime, toast } from './state';
+import { loadStorage, saveStorage } from './storage';
+import type { AnimMode, BoardTheme, Difficulty, PieceTheme, ThreatMode } from './types';
+
+function tick(): void {
+  const S = app.S;
+  if (S) {
+    const now = performance.now();
+    // Pause premove auto-execution & timer display while a human pawn promotion picker is open
+    const promoPaused = app.PENDING_PROMO !== null;
+
+    if (S.status === 'play' && !promoPaused) {
+      const tEl = $('match-timer');
+      const ft = fmtTime(now - S.t0);
+      if (tEl && tEl.textContent !== ft) tEl.textContent = ft;
+    }
+
+    for (const c of ['w', 'b'] as const) {
+      const e = $(`st-${c}`);
+      const bar = $(`bar-${c}`);
+      const l = Math.max(0, S.ready[c] - now);
+
+      if (e) {
+        const t = l > 0 ? `COOLDOWN ${(l / 1000).toFixed(1)}s` : 'READY';
+        if (e.textContent !== t) e.textContent = t;
+        e.className = `st ${l > 0 ? 'cd' : 'rdy'}`;
+      }
+      if (bar) {
+        bar.style.width = `${l > 0 ? 100 * (1 - l / S.cd) : 100}%`;
+        bar.style.background = l > 0 ? 'var(--cap)' : 'var(--ok)';
+      }
+
+      if (l <= 0 && !app.RD[c]) {
+        app.RD[c] = 1;
+        const cardEl = cardElFor(c);
+        if (cardEl && app.OPT.anim !== 'off') {
+          cardEl.animate(
+            [{ boxShadow: '0 0 0 0 #4dc76d' }, { boxShadow: '0 0 0 10px #4dc76d00' }],
+            { duration: 420 }
+          );
+        }
+      }
+      if (l > 0) app.RD[c] = 0;
+
+      if (S.status === 'play' && !promoPaused && l <= 0 && app.Q[c]) {
+        const q = app.Q[c];
+        if (q && (S.rec[q.from] || 0) <= now) {
+          app.Q[c] = null;
+          execMove(c, q.from, q.to, q.promo || 'Q', true);
+        }
+      }
+    }
+
+    let recFinished = false;
+    const board = $('board');
+    for (const k of Object.keys(S.rec)) {
+      const sq = Number(k);
+      const left = S.rec[sq] - now;
+      if (left <= 0) {
+        delete S.rec[sq];
+        recFinished = true;
+        sfx('recEnd', app.OPT.uiSfx);
+        const sqEl = board?.querySelector<HTMLElement>(`[data-i="${sq}"]`);
+        if (sqEl && app.OPT.anim !== 'off') {
+          sqEl.insertAdjacentHTML('beforeend', '<i class="fx ring blue"></i>');
+          setTimeout(() => {
+            sqEl.querySelectorAll('.fx.blue').forEach((n) => n.remove());
+          }, 600);
+        }
+      } else {
+        const ring = board?.querySelector<SVGCircleElement>(
+          `svg[data-rec="${sq}"] circle.fg`
+        );
+        if (ring) {
+          const dash = 251.2;
+          const pct = Math.max(0, Math.min(1, left / S.rcd));
+          ring.setAttribute('stroke-dashoffset', (dash * (1 - pct)).toFixed(1));
+        }
+      }
+    }
+    if (recFinished) render();
+  }
+  requestAnimationFrame(tick);
+}
+
+function saveOpponentNameIfPresent(): void {
+  const n2 = $<HTMLInputElement>('n2');
+  if (n2) {
+    app.player2Name = n2.value.trim().slice(0, 16) || 'Player 2';
+    if (!app.MODE.ai) {
+      app.P.b = app.player2Name;
+    }
+  }
+}
+
+function bindGlobalEvents(): void {
+  const m = $('m');
+  m?.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.id === 'm' && !app.PENDING_PROMO) {
+      saveOpponentNameIfPresent();
+      saveStorage();
+      closeModal();
+      if (app.S) render();
+    }
+  });
+
+  document.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement | null;
+    const t = target?.closest<HTMLButtonElement>('button');
+    if (!t) return;
+    AU.init();
+
+    if (t.dataset.snd) {
+      sfx(t.dataset.snd as SfxName, app.OPT.uiSfx);
+      return;
+    }
+
+    if (t.dataset.promo && app.PENDING_PROMO) {
+      const promo = isPromoPiece(t.dataset.promo) ? t.dataset.promo : 'Q';
+      const { c, from, to } = app.PENDING_PROMO;
+      app.PENDING_PROMO = null;
+      if (m) m.hidden = true;
+      execMove(c, from, to, promo, false);
+      return;
+    }
+
+    if (t.dataset.av && isAvatarId(t.dataset.av)) {
+      app.PROF.avatar = t.dataset.av;
+      const nm = $<HTMLInputElement>('prof-name');
+      if (nm) app.PROF.name = nm.value.trim().slice(0, 16) || app.PROF.name;
+      saveStorage();
+      sfx('avatarPick', app.OPT.uiSfx);
+      updateMenuProfilePill();
+      openProfile();
+      return;
+    }
+
+    if (t.dataset.lbsort === 'rating' || t.dataset.lbsort === 'peak') {
+      app.LB_SORT = t.dataset.lbsort;
+      sfx('tab', app.OPT.uiSfx);
+      document
+        .querySelectorAll<HTMLButtonElement>('[data-lbsort]')
+        .forEach((btn) => btn.classList.toggle('on', btn.dataset.lbsort === app.LB_SORT));
+      void refreshLeaderboardBody();
+      return;
+    }
+
+    if (t.dataset.set) {
+      const [k, v] = t.dataset.set.split(':');
+      if (k === 'vs') app.SET.vs = Number(v) === 1 ? 1 : 0;
+      else if (k === 'lv') app.SET.lv = v as Difficulty;
+      else if (k === 'me') app.SET.me = v === 'b' ? 'b' : 'w';
+      sfx('tab', app.OPT.uiSfx);
+      openSetup();
+      return;
+    }
+
+    if (t.dataset.opt) {
+      const [k, v] = t.dataset.opt.split(':');
+      if (k === 'board') app.OPT.board = v as BoardTheme;
+      else if (k === 'pieces') app.OPT.pieces = v as PieceTheme;
+      else if (k === 'threatInd') app.OPT.threatInd = v as ThreatMode;
+      else if (k === 'anim') app.OPT.anim = v as AnimMode;
+      else if (k === 'legalInd') app.OPT.legalInd = v === 'true';
+      else if (k === 'autoQueen') app.OPT.autoQueen = v === 'true';
+      else if (k === 'cursor') app.OPT.cursor = v === 'true';
+      else if (k === 'uiSfx') app.OPT.uiSfx = v === 'true';
+      applyVisualPrefs();
+      saveStorage();
+      sfx('settingChange', app.OPT.uiSfx);
+      if (app.S) render();
+      openSettings();
+      return;
+    }
+
+    if (t.dataset.mute) {
+      AU.mute = !AU.mute;
+      AU.apply();
+      saveStorage();
+      sfx('settingChange', app.OPT.uiSfx);
+      openSettings();
+      return;
+    }
+
+    if (t.dataset.cd) {
+      app.CD = Number(t.dataset.cd);
+      if (app.S) app.S.cd = app.CD;
+      saveStorage();
+      sfx('settingChange', app.OPT.uiSfx);
+      openSettings();
+      return;
+    }
+
+    const a = t.dataset.a;
+    if (!a) return;
+
+    if (a === 'setup') {
+      sfx('modalOpen', app.OPT.uiSfx);
+      openSetup();
+    } else if (a === 'quick-local') {
+      app.SET.vs = 0;
+      saveStorage();
+      startMatch();
+    } else if (a === 'quick-ai') {
+      app.SET.vs = 1;
+      saveStorage();
+      startMatch();
+    } else if (a === 'play') {
+      saveStorage();
+      startMatch();
+    } else if (a === 'profile') {
+      sfx('modalOpen', app.OPT.uiSfx);
+      openProfile();
+    } else if (a === 'save-prof') {
+      const nm = $<HTMLInputElement>('prof-name');
+      if (nm) app.PROF.name = nm.value.trim().slice(0, 16) || 'Player 1';
+      if (app.MODE.ai === 'w') app.P.b = app.PROF.name;
+      else app.P.w = app.PROF.name;
+      saveStorage();
+      updateMenuProfilePill();
+      sfx('confirm', app.OPT.uiSfx);
+      toast('Profile saved!');
+      closeModal();
+      if (app.S) render();
+    } else if (a === 'stats') {
+      sfx('modalOpen', app.OPT.uiSfx);
+      openStats();
+    } else if (a === 'leaderboard') {
+      sfx('modalOpen', app.OPT.uiSfx);
+      openLeaderboard();
+    } else if (a === 'set') {
+      sfx('modalOpen', app.OPT.uiSfx);
+      openSettings();
+    } else if (a === 'how') {
+      sfx('modalOpen', app.OPT.uiSfx);
+      openHow();
+    } else if (a === 'flip') {
+      app.FLIP = !app.FLIP;
+      sfx('ui', app.OPT.uiSfx);
+      render();
+    } else if (a === 'resign-ask') {
+      if (!app.S || app.S.status !== 'play') return;
+      sfx('modalOpen', app.OPT.uiSfx);
+      modal(`<h2>Resign Match?</h2><p>Are you sure you want to resign the current game?</p>
+        <div class="row" style="margin-top:14px"><button class="danger" data-a="resign-do">Yes, Resign</button><button class="ghost-btn" data-a="close">Keep Playing</button></div>`);
+    } else if (a === 'resign-do') {
+      if (!app.S || app.S.status !== 'play') return;
+      const loser: Color = app.MODE.ai ? (app.MODE.ai === 'w' ? 'b' : 'w') : 'w';
+      app.S.status = 'over';
+      app.S.winner = loser === 'w' ? 'b' : 'w';
+      app.S.why = 'resign';
+      if (m) m.hidden = true;
+      render();
+      finishLocalGame();
+    } else if (a === 'menu-ask') {
+      if (app.S && app.S.status === 'play' && app.S.hist.length > 0) {
+        sfx('modalOpen', app.OPT.uiSfx);
+        modal(`<h2>Return to Main Menu?</h2><p>Your current match is still in progress and will be ended.</p>
+          <div class="row" style="margin-top:14px"><button class="danger" data-a="menu">Leave Match</button><button class="ghost-btn" data-a="close">Stay</button></div>`);
+      } else {
+        app.S = null;
+        const game = $('game');
+        const menu = $('menu');
+        if (game) game.hidden = true;
+        if (menu) menu.hidden = false;
+        if (m) m.hidden = true;
+        sfx('ui', app.OPT.uiSfx);
+      }
+    } else if (a === 'menu') {
+      app.S = null;
+      const game = $('game');
+      const menu = $('menu');
+      if (game) game.hidden = true;
+      if (menu) menu.hidden = false;
+      if (m) m.hidden = true;
+      sfx('ui', app.OPT.uiSfx);
+    } else if (a === 'promo-cancel') {
+      app.PENDING_PROMO = null;
+      closeModal();
+    } else if (a === 'share-result') {
+      sfx('confirm', app.OPT.uiSfx);
+      shareMatchResult();
+    } else if (a === 'close') {
+      saveOpponentNameIfPresent();
+      saveStorage();
+      closeModal();
+      if (app.S) render();
+    } else if (a === 'test') {
+      const r = runSelfTest((state) => aiPick(state, 'w', 'hard'));
+      sfx('confirm', app.OPT.uiSfx);
+      openSettings(
+        r.map((x) => `<div class="${x[1] ? 'ok' : 'no'}">${x[1] ? '✔' : '✘'} ${x[0]}</div>`).join('')
+      );
+    }
+  });
+
+  document.addEventListener(
+    'pointerenter',
+    (e) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.tagName === 'BUTTON' && e.pointerType === 'mouse') {
+        const now = performance.now();
+        if (now - app.LAST_HOVER_SFX > 140) {
+          app.LAST_HOVER_SFX = now;
+          sfx('hover', app.OPT.uiSfx);
+        }
+      }
+    },
+    true
+  );
+
+  let lbSearchTimer: ReturnType<typeof setTimeout> | null = null;
+  addEventListener('input', (e) => {
+    const target = e.target as HTMLInputElement | null;
+    if (!target) return;
+    if (target.id === 'vm') {
+      AU.set('m', Number(target.value) / 100);
+      saveStorage();
+    } else if (target.id === 'vs') {
+      AU.set('s', Number(target.value) / 100);
+      saveStorage();
+    } else if (target.id === 'lb-q') {
+      app.LB_QUERY = target.value;
+      if (lbSearchTimer !== null) clearTimeout(lbSearchTimer);
+      lbSearchTimer = setTimeout(() => {
+        void refreshLeaderboardBody();
+      }, 250);
+    }
+  });
+
+  addEventListener('change', (e) => {
+    const target = e.target as HTMLInputElement | null;
+    if (target && (target.id === 'vm' || target.id === 'vs')) {
+      AU.init();
+      sfx('move', app.OPT.uiSfx);
+    }
+  });
+
+  addEventListener('keydown', (e) => {
+    const mEl = $('m');
+    if (e.key === 'Escape') {
+      if (mEl && !mEl.hidden && !app.PENDING_PROMO) {
+        closeModal();
+        return;
+      }
+      if (app.S && !app.PENDING_PROMO) {
+        for (const c of ['w', 'b'] as const) {
+          if (app.Q[c]) cancelPremove(c);
+        }
+        app.S.sel.w = null;
+        app.S.sel.b = null;
+        render();
+      }
+    } else if (
+      (e.key === 'f' || e.key === 'F') &&
+      app.S &&
+      mEl?.hidden &&
+      (document.activeElement?.tagName ?? '') !== 'INPUT'
+    ) {
+      app.FLIP = !app.FLIP;
+      sfx('ui', app.OPT.uiSfx);
+      render();
+    }
+  });
+}
+
+/* Boot */
+loadStorage();
+applyVisualPrefs();
+const heroEl = $('menu-hero');
+if (heroEl) {
+  heroEl.innerHTML = (['K', 'Q', 'R', 'B', 'N', 'P'] as const)
+    .map((t, i) => `<span class="p ${i % 2 ? 'b' : 'w'}">${pc(t)}</span>`)
+    .join('');
+}
+updateMenuProfilePill();
+bindBoardControls();
+bindGlobalEvents();
+setInterval(aiStep, 100);
+tick();

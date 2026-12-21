@@ -1,0 +1,134 @@
+import type {
+  AvatarId,
+  Color,
+  GameEndReason,
+  Move,
+  MoveHistoryEntry,
+  PromoPiece,
+} from '../shared/types';
+
+export type AnimMode = 'full' | 'subtle' | 'off';
+export type BoardTheme = 'oak' | 'walnut' | 'maple';
+export type PieceTheme = 'classic' | 'royal' | 'parchment';
+export type ThreatMode = 'off' | 'basic' | 'full';
+export type Difficulty = 'easy' | 'medium' | 'hard';
+
+export interface VisualOptions {
+  anim: AnimMode;
+  board: BoardTheme;
+  pieces: PieceTheme;
+  legalInd: boolean;
+  threatInd: ThreatMode;
+  autoQueen: boolean;
+  cursor: boolean;
+  uiSfx: boolean;
+}
+
+export interface LocalRecentMatch {
+  opp: string;
+  res: 'W' | 'L' | 'D';
+  why?: GameEndReason | string;
+  moves: number;
+  caps: number;
+  durMs: number;
+  mode: string;
+  ts: number;
+}
+
+export interface LocalProfile {
+  id: string | null;
+  secret: string | null;
+  name: string;
+  avatar: AvatarId;
+  rating: number | null;
+  peak: number | null;
+  provisional: boolean;
+  games: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  captures: number;
+  mates: number;
+  durMs: number;
+  streak: number;
+  bestStreak: number;
+  fastestWinMs: number | null;
+  recent: LocalRecentMatch[];
+}
+
+export interface MatchMode {
+  ai: Color | null;
+  lv: Difficulty;
+  ranked: boolean;
+}
+
+export interface SetupConfig {
+  vs: 0 | 1;
+  lv: Difficulty;
+  me: Color;
+  ranked: boolean;
+}
+
+export interface Premove {
+  from: number;
+  to: number;
+  promo: PromoPiece;
+}
+
+export interface PendingPromo {
+  c: Color;
+  from: number;
+  to: number;
+}
+
+export interface DragState {
+  i: number;
+  c: Color;
+  x: number;
+  y: number;
+  id: number;
+  on: boolean;
+  touch: boolean;
+  lastSq: number;
+  g?: HTMLDivElement;
+  legSet?: Map<number, Move>;
+}
+
+export interface AnimEntry {
+  t: number;
+  a: number;
+  h: Partial<MoveHistoryEntry>;
+  chk?: boolean;
+  esc?: boolean;
+  pre?: boolean;
+  fx?: boolean;
+}
+
+export interface BoardAnalysis {
+  atkBy: Record<Color, Set<number>>;
+  attacked: Record<number, number>;
+  defended: Record<number, number>;
+  hanging: Record<number, number>;
+}
+
+export interface MaterialBalance {
+  w: number;
+  b: number;
+  diff: number;
+}
+
+export interface Achievement {
+  id: string;
+  ico: string;
+  name: string;
+  desc: string;
+  ok: boolean;
+}
+
+export interface AvatarDef {
+  id: AvatarId;
+  name: string;
+  bg: string;
+  fg: string;
+  svg: string;
+}

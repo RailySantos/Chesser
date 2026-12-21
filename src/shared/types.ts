@@ -1,0 +1,272 @@
+export type Color = 'w' | 'b';
+export type PieceType = 'K' | 'Q' | 'R' | 'B' | 'N' | 'P';
+export type PromoPiece = 'Q' | 'R' | 'B' | 'N';
+export type PieceCode = `${Color}${PieceType}`;
+export type CastleSide = 'K' | 'Q';
+export type GameStatus = 'play' | 'over';
+export type GameEndReason = 'mate' | 'stale' | 'resign' | 'abandoned';
+export type MoveRejectReason = 'over' | 'piece' | 'cooldown' | 'recovering' | 'illegal';
+
+export const F = 'abcdefgh';
+
+export const NM: Record<PieceType, string> = {
+  K: 'King',
+  Q: 'Queen',
+  R: 'Rook',
+  B: 'Bishop',
+  N: 'Knight',
+  P: 'Pawn',
+};
+
+export const GL: Record<PieceType, string> = {
+  K: '♚',
+  Q: '♛',
+  R: '♜',
+  B: '♝',
+  N: '♞',
+  P: '♟',
+};
+
+export const MAT: Record<PieceType, number> = {
+  P: 1,
+  N: 3,
+  B: 3,
+  R: 5,
+  Q: 9,
+  K: 0,
+};
+
+export const VAL: Record<PieceType, number> = {
+  P: 100,
+  N: 320,
+  B: 330,
+  R: 500,
+  Q: 900,
+  K: 5000,
+};
+
+export const PROMO_PIECES: readonly PromoPiece[] = ['Q', 'R', 'B', 'N'] as const;
+
+export const AVATAR_IDS = [
+  'bolt',
+  'bullet',
+  'beam',
+  'comet',
+  'meteor',
+  'rocket',
+  'sonic',
+  'spark',
+  'flame',
+  'speed',
+  'flash',
+  'storm',
+] as const;
+
+export type AvatarId = (typeof AVATAR_IDS)[number];
+
+export function isAvatarId(v: unknown): v is AvatarId {
+  return typeof v === 'string' && (AVATAR_IDS as readonly string[]).includes(v);
+}
+
+export function isPromoPiece(v: unknown): v is PromoPiece {
+  return typeof v === 'string' && (PROMO_PIECES as readonly string[]).includes(v);
+}
+
+export interface CastlingRights {
+  wK: number;
+  wQ: number;
+  bK: number;
+  bQ: number;
+}
+
+export interface EnPassantTarget {
+  to: number;
+  pawn: number;
+  c: Color;
+}
+
+export interface Move {
+  to: number;
+  cap?: number;
+  dbl?: 1;
+  castle?: CastleSide;
+  promo?: PromoPiece;
+}
+
+export interface MoveHistoryEntry {
+  c: Color;
+  t: PieceType;
+  from: string;
+  to: string;
+  at: number;
+  cap: PieceType | null;
+  promo?: PromoPiece;
+  castle?: CastleSide;
+}
+
+export interface GameState {
+  b: (PieceCode | null)[];
+  rights: CastlingRights;
+  ep: EnPassantTarget | null;
+  ready: Record<Color, number>;
+  cd: number;
+  rec: Record<number, number>;
+  rcd: number;
+  cap: Record<Color, PieceCode[]>;
+  hist: MoveHistoryEntry[];
+  status: GameStatus;
+  winner: Color | null;
+  why?: GameEndReason;
+  check: Record<Color, boolean>;
+  checks: Record<Color, number>;
+  sel: Record<Color, number | null>;
+  selAt: Record<Color, number>;
+  last: number[];
+  t0: number;
+  durMs?: number;
+}
+
+export type MoveResult =
+  | { ok: true }
+  | { ok: false; why: MoveRejectReason; left?: number };
+
+export interface RecentMatch {
+  opp: string;
+  res: 'W' | 'L' | 'D';
+  delta: number;
+  rated: boolean;
+  ranked: boolean;
+  why: GameEndReason | string;
+  ts: number;
+  durMs: number;
+}
+
+export interface PlayerLite {
+  id: string;
+  name: string;
+  avatar: AvatarId;
+  rating: number;
+  rd: number;
+  provisional: boolean;
+  peak: number;
+  ranked: number;
+  games: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  captures: number;
+  avgDurMs: number;
+  created: number;
+}
+
+export interface PlayerPublic extends PlayerLite {
+  recent: RecentMatch[];
+}
+
+export interface LeaderboardRow extends PlayerLite {
+  rank: number;
+}
+
+export interface LeaderboardMe {
+  rank: number;
+  pointsToNextRank: number;
+}
+
+export interface LeaderboardResponse {
+  total: number;
+  page: number;
+  size: number;
+  sort: 'rating' | 'peak';
+  rows: LeaderboardRow[];
+  me: LeaderboardMe | null;
+}
+
+export interface GuestCreateResponse {
+  id: string;
+  secret: string;
+  profile: PlayerPublic;
+}
+
+export interface RoomPlayerInfo {
+  id: string;
+  name: string;
+  avatar: AvatarId;
+  rating: number;
+  online: boolean;
+}
+
+export interface RatingChange {
+  before: number;
+  after: number;
+  delta: number;
+  provisional: boolean;
+}
+
+export interface MatchStatsSummary {
+  moves: number;
+  durMs: number;
+  captures: Record<Color, number>;
+}
+
+export interface LastMoveInfo {
+  c: Color;
+  from: number;
+  to: number;
+}
+
+/* WebSocket Protocol Messages */
+
+export type ClientMsg =
+  | { t: 'hello'; id: string; secret: string }
+  | { t: 'create'; ranked?: boolean }
+  | { t: 'join'; code: string }
+  | { t: 'queue' }
+  | { t: 'cancel' }
+  | { t: 'move'; from: number; to: number; promo?: PromoPiece }
+  | { t: 'chat'; text: string }
+  | { t: 'report'; reason: string }
+  | { t: 'resign' }
+  | { t: 'rematch' };
+
+export type ServerMsg =
+  | { t: 'hello'; you: PlayerPublic }
+  | { t: 'error'; error: string }
+  | { t: 'room'; code: string; ranked: boolean }
+  | { t: 'queued' }
+  | {
+      t: 'state';
+      room: string;
+      ranked: boolean;
+      you?: Color;
+      serverNow: number;
+      status: 'wait' | 'play' | 'over';
+      b: (PieceCode | null)[];
+      rights: CastlingRights;
+      ep: EnPassantTarget | null;
+      cd: number;
+      readyIn: Record<Color, number>;
+      recIn: Record<number, number>;
+      cap: Record<Color, PieceCode[]>;
+      hist: MoveHistoryEntry[];
+      check: Record<Color, boolean>;
+      checks: Record<Color, number>;
+      winner: Color | null;
+      why?: GameEndReason;
+      elapsed: number;
+      last?: LastMoveInfo;
+      players: Partial<Record<Color, RoomPlayerInfo>>;
+    }
+  | { t: 'reject'; why: MoveRejectReason; left?: number }
+  | { t: 'chat'; from: string; avatar: AvatarId; id: string; text: string; ts: number }
+  | { t: 'reported' }
+  | { t: 'rematch-offer' }
+  | { t: 'opp'; online: boolean; graceMs?: number }
+  | {
+      t: 'over';
+      winner: Color | null;
+      why: GameEndReason;
+      rated: boolean;
+      voidWhy: string | null;
+      ratings: Record<Color, RatingChange>;
+      stats: MatchStatsSummary;
+    };

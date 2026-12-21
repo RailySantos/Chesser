@@ -1,41 +1,56 @@
-# CHESSER - Real-Time Battle Chess
+# CHESSER - Real-Time Battle Chess (TypeScript)
+
 Created by Colam. Chess with no turns: both players move whenever they like, each with an independent 1 s cooldown.
 A piece that captures also needs 1.5 s of recovery before *that piece* can move again (the player's other pieces are unaffected).
 
-## Layout
-- `web/index.html` - the whole game client (static, no build step). Contains the rules engine between `/*ENGINE*/` markers.
-- `server/` - Node WebSocket + HTTP backend. `engine.js` is **generated** from the client engine (`npm run sync-engine`) so client and server always share one ruleset.
-- `server/glicko.js` - Glicko-1 ratings. `server/store.js` - Postgres (production) or JSON file (local dev).
-
-## Run locally
+## Project Layout
+```text
+src/
+  shared/        Single source of truth used by BOTH client and server
+    types.ts     Shared types, constants, avatar IDs, and WebSocket/API protocol types
+    engine.ts    Pure TypeScript chess rules engine (cooldowns, recovery, castling, EP, promo, mate)
+  client/        Browser game client (bundled by Vite)
+    main.ts      App boot, animation loop, global event listeners
+    controls.ts  Click-to-move, drag-and-drop, premoves, match lifecycle
+    render.ts    Board, premove arrows, capture recovery rings, player cards, FX
+    modals.ts    Setup, profile, stats, achievements, leaderboard, settings, promotion picker
+    audio.ts     Web Audio API synthesizer (all gameplay & UI sounds)
+    analysis.ts  Material balance & threat/defense analysis
+    ai.ts        Easy / Medium / Hard AI opponent (respects capture recovery)
+    state.ts     Central client state & DOM helpers
+    storage.ts   localStorage persistence (migrates older settings cleanly)
+    data.ts      12 speed avatars, piece SVG helper, defaults, achievements
+    types.ts     Client-only TypeScript interfaces
+    styles.css   Complete wood theme & responsive 3-column layout styles
+  server/        Authoritative Node.js HTTP + WebSocket server (compiled with tsc)
+    index.ts     HTTP API + WebSocket (/ws) rooms, matchmaking, moves, chat, rankings
+    glicko.ts    Glicko-1 rating math
+    store.ts     PostgreSQL (`kv` table) or atomic JSON fallback for local dev
+    test.ts      Engine, Glicko-1 & full 2-client WebSocket integration tests
+web/
+  index.html     Clean HTML shell + SVG piece definitions (entry for Vite)
 ```
+
+No `scripts/sync-engine.js` or duplicate `server/engine.js` is needed anymore—client and server share `src/shared/engine.ts` directly.
+
+## Run Locally
+Requires Node.js >= 18.
+```bash
 npm install
-npm test          # engine, Glicko and a full two-client WebSocket match against the real server
-npm start         # backend on :3001 (JSON-file storage unless DATABASE_URL is set)
-npx serve web     # or just open web/index.html - local/AI play needs no backend
+npm run build   # typecheck client & server, build dist/web and dist/server
+npm test        # runs engine, Glicko-1, and full 2-client WebSocket tests
+npm start       # runs compiled server on :3001 (uses ./data.json unless DATABASE_URL is set)
+npm run dev     # runs Vite dev server with hot reload (proxies /api and /ws to :3001)
 ```
 
 ## Deploy
-1. Push this folder to GitHub.
-2. **Frontend (Vercel):** import the repo, set *Root Directory* to `web`, framework "Other". No build command.
-3. **Backend (Render):** New > Blueprint (uses `render.yaml`), or a Web Service with build `npm install`, start `npm start`.
-4. **Database:** create a Postgres (Render Postgres, Neon or Supabase). The `kv` table is created automatically.
-   Without `DATABASE_URL` the server uses a JSON file, which is wiped on free hosts - fine for dev only.
+1. **Frontend (Vercel):** import the repo, set *Build Command* to `npm run build:client`, *Output Directory* to `dist/web`, *Root Directory* to `.` (repo root).
+2. **Backend (Render):** New > Blueprint (uses `render.yaml`), which runs `npm install && npm run build` and starts with `npm start`.
+3. **Database:** Postgres (`DATABASE_URL`, `PGSSL=1`). Table `kv` is created automatically.
 
 | Variable | Purpose |
 |---|---|
-| `DATABASE_URL` | Postgres connection string (secret - set in the Render dashboard, never commit) |
+| `DATABASE_URL` | Postgres connection string (secret - set in Render dashboard, never commit) |
 | `PGSSL` | `1` (default) for hosted Postgres, `0` for local Postgres |
 | `CORS_ORIGIN` | Your frontend URL, e.g. `https://chesser.vercel.app` |
 | `PORT` | Provided by the host |
-
-## Server behaviour
-- **Authoritative:** moves are validated with the shared engine on the server clock - legality, check, checkmate, 1 s cooldown, 1.5 s capture recovery. Clients only send `{t:'move',from,to}` (squares 0-63, a8=0).
-- **Guests:** `POST /api/guest {name,avatar}` -> `{id,secret}` (secret stored only as a SHA-256 hash). Keep both in localStorage; `PATCH /api/guest` edits name/avatar. Guest accounts are browser-bound; clearing storage loses the secret.
-- **Ratings (Glicko-1):** start 1500, RD 350; provisional while RD > 110 or < 10 ranked games; RD grows with inactivity (c = 34.6/day). Only ranked human-vs-human games with >= 6 total moves count; max 5 rated games per pair per 24 h; AI/local/unranked never rate. A 60 s reconnect grace applies; if time expires the player forfeits (void if under 6 moves).
-- **Leaderboard:** `GET /api/leaderboard?sort=rating|peak&q=&page=&size=&me=<id>` lists only players who have completed a ranked game. No seeded or fake data. (It loads all players in memory; move to SQL if you reach tens of thousands.)
-- **WebSocket `/ws` messages:** `hello`, `create{ranked}`, `join{code}`, `queue`, `cancel`, `move`, `chat`, `report`, `resign`, `rematch`. Chat is length/rate limited (700 ms gap, 6 per 10 s) and HTML-escaped; render it as text.
-
-## Status
-Done and tested: rules engine, cooldowns, capture recovery, checkmate, AI, drag-and-drop, rebrand + wood theme, backend (rooms, invite codes, quick-match queue, chat, reconnection, Glicko-1, guest profiles, leaderboard, match history storage).
-**Not yet wired into the client UI:** online lobby, profile/avatar picker (avatar ids are defined on the server), leaderboard screen, chat panel, post-game stats screen, threat/protected-piece indicators, desktop three-column layout, promotion picker, extra UI sounds. Moderation beyond report storage and mute is not implemented.

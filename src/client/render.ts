@@ -1,0 +1,406 @@
+import { legal } from '../shared/engine';
+import { F, NM, type Color, type PieceType } from '../shared/types';
+import { analyzeBoard, calcMaterial } from './analysis';
+import { sfx } from './audio';
+import { avSvg, pc } from './data';
+import { app, $, canInteractSide, cardElFor, escHtml } from './state';
+import type { MaterialBalance } from './types';
+
+export function sqCenter(i: number): [number, number] {
+  const n = app.FLIP ? 63 - i : i;
+  const r = n >> 3;
+  const f = n & 7;
+  return [f * 100 + 50, r * 100 + 50];
+}
+
+export function renderPremoveOverlay(): void {
+  const svg = $('board-overlay');
+  if (!svg || !app.S) return;
+
+  let out =
+    '<defs><marker id="pre-arrow" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#68b8ff"/></marker></defs>';
+
+  for (const c of ['w', 'b'] as const) {
+    const q = app.Q[c];
+    if (!q) continue;
+    const [x1, y1] = sqCenter(q.from);
+    const [x2, y2] = sqCenter(q.to);
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len;
+    const uy = dy / len;
+    const sx = x1 + ux * 24;
+    const sy = y1 + uy * 24;
+    const ex = x2 - ux * 22;
+    const ey = y2 - uy * 22;
+    out += `<line x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" stroke="#1b3a5c" stroke-width="16" stroke-linecap="round" opacity=".55"/>`;
+    out += `<line x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" stroke="#68b8ff" stroke-width="9" stroke-dasharray="16 10" stroke-linecap="round" marker-end="url(#pre-arrow)"/>`;
+    out += `<circle cx="${x1}" cy="${y1}" r="12" fill="#68b8ff" stroke="#1b3a5c" stroke-width="4"/>`;
+  }
+
+  svg.innerHTML = out;
+}
+
+export function fxMove(
+  c: Color,
+  from: number,
+  to: number,
+  c0: Record<Color, boolean>,
+  wasPremove: boolean
+): void {
+  const S = app.S;
+  if (!S) return;
+  const h = S.hist[S.hist.length - 1];
+  if (!h) return;
+
+  const now = performance.now();
+  app.AN[to] = { t: now, a: from, h, chk: false, pre: wasPremove };
+  app.RD[c] = 0;
+
+  const nk = (['w', 'b'] as const).find((k) => S.check[k] && !c0[k]);
+  if (nk) app.AN[to].chk = true;
+  if (c0[c] && !S.check[c]) app.AN[to].esc = true;
+
+  if (h.castle) {
+    const rk: [number, number] = h.castle === 'K' ? [to + 1, to - 1] : [to - 2, to + 1];
+    app.AN[rk[1]] = { t: now, a: rk[0], h: {} };
+  }
+
+  const animOn = app.OPT.anim !== 'off';
+  const L = animOn ? (h.cap ? 190 : 150) : 0;
+  const z = (fn: () => void, ms: number): void => {
+    setTimeout(fn, L + ms);
+  };
+
+  if (S.why === 'mate') {
+    z(() => sfx('mate', app.OPT.uiSfx), 0);
+  } else if (h.promo) {
+    z(() => sfx('promo', app.OPT.uiSfx), 0);
+    if (nk) z(() => sfx('check', app.OPT.uiSfx), 340);
+  } else if (nk) {
+    z(() => sfx('check', app.OPT.uiSfx), 0);
+  } else {
+    z(() => sfx(h.cap ? 'cap' : 'move', app.OPT.uiSfx), 0);
+  }
+
+  if (h.cap) z(() => sfx('recStart', app.OPT.uiSfx), 240);
+  if (c0[c] && !S.check[c]) z(() => sfx('defend', app.OPT.uiSfx), 70);
+
+  if (app.OPT.threatInd !== 'off' && S.status === 'play') {
+    if (now - app.LAST_THREAT_SFX > 2200) {
+      const an = analyzeBoard(S);
+      const mySide: Color | null = app.MODE.ai ? (app.MODE.ai === 'w' ? 'b' : 'w') : null;
+      if (
+        mySide &&
+        Object.keys(an.hanging).some((k) => {
+          const piece = S.b[Number(k)];
+          return piece !== null && piece[0] === mySide;
+        })
+      ) {
+        app.LAST_THREAT_SFX = now;
+        setTimeout(() => sfx('threat', app.OPT.uiSfx), 260);
+      }
+    }
+  }
+
+  const cardEl = cardElFor(c);
+  if (cardEl && animOn) {
+    cardEl.animate([{ filter: 'brightness(1.45)' }, { filter: 'brightness(1)' }], {
+      duration: 240,
+    });
+  }
+}
+
+export function playFx(): void {
+  const now = performance.now();
+  const bd = $('board');
+  if (!bd) return;
+  const cs = bd.clientWidth / 8;
+
+  if (app.OPT.anim === 'off') {
+    app.AN = {};
+    return;
+  }
+
+  const mult = app.OPT.anim === 'subtle' ? 0.65 : 1;
+  const shell = $('board-shell');
+
+  for (const k of Object.keys(app.AN)) {
+    const idx = Number(k);
+    const e = app.AN[idx];
+    if (!e) continue;
+    const el = bd.querySelector<HTMLElement>(`[data-i="${idx}"]`);
+    const age = now - e.t;
+    const h = e.h;
+    const dur = (h.cap ? 270 : 215) * mult;
+
+    if (age > 900) {
+      delete app.AN[idx];
+      continue;
+    }
+
+    const p = el?.querySelector<HTMLElement>('.p');
+    if (p && el && age < dur) {
+      const fl = app.FLIP ? -1 : 1;
+      const dx = ((e.a & 7) - (idx & 7)) * cs * fl;
+      const dy = ((e.a >> 3) - (idx >> 3)) * cs * fl;
+      el.style.zIndex = '8';
+      const an = p.animate(
+        [
+          { transform: `translate(${dx}px,${dy}px) scale(1)` },
+          {
+            transform: `translate(${dx * 0.45}px,${dy * 0.45 - cs * 0.24 * mult}px) scale(${1 + 0.18 * mult})`,
+            offset: 0.45,
+          },
+          {
+            transform: h.cap
+              ? `translate(0,0) scale(${1 + 0.18 * mult},${1 - 0.22 * mult})`
+              : `translate(0,0) scale(${1 + 0.09 * mult},${1 - 0.1 * mult})`,
+            offset: 0.84,
+          },
+          { transform: 'scale(1)' },
+        ],
+        { duration: dur, easing: 'cubic-bezier(.25,.8,.35,1)' }
+      );
+      an.currentTime = age;
+      an.onfinish = () => {
+        el.style.zIndex = '';
+      };
+    }
+
+    if (!e.fx && el) {
+      e.fx = true;
+      let x = '';
+      if (h.cap) {
+        x =
+          '<i class="fx ring"></i>' +
+          [0, 1, 2, 3, 4, 5]
+            .map((n) => `<i class="pt" style="--a:${n * 60}deg"></i>`)
+            .join('') +
+          `<span class="fx ghost p ${h.c === 'w' ? 'b' : 'w'}">${pc(h.cap)}</span>`;
+        if (app.OPT.anim === 'full') {
+          bd.animate(
+            [
+              { transform: 'translate(2.5px,2px)' },
+              { transform: 'translate(-2.5px,-1.5px)' },
+              { transform: 'none' },
+            ],
+            { duration: 150, delay: 140 }
+          );
+        }
+      }
+      if (h.promo) x += '<i class="fx ring gold"></i>';
+      if (e.pre) x += '<i class="fx ring blue"></i>';
+      if (e.esc) x += '<i class="fx ring green"></i>';
+      if (x) {
+        el.insertAdjacentHTML('beforeend', x);
+        setTimeout(() => {
+          el.querySelectorAll('.fx,.pt').forEach((n) => n.remove());
+        }, 850);
+      }
+      if (e.chk && shell) {
+        shell.animate(
+          [{ boxShadow: '0 0 0 17px #e5484d,0 0 70px 16px #e5484daa', offset: 0 }],
+          { duration: 720 }
+        );
+      }
+      if (e.esc && shell) {
+        shell.animate(
+          [{ boxShadow: '0 0 0 17px #4dc76d,0 0 60px 12px #4dc76d99', offset: 0 }],
+          { duration: 620 }
+        );
+      }
+    }
+  }
+}
+
+export function renderPlayerCard(
+  elId: string,
+  c: Color,
+  mat: MaterialBalance
+): void {
+  const S = app.S;
+  const el = $(elId);
+  if (!S || !el) return;
+
+  const left = S.b.filter((x) => x && x[0] === c).length;
+  const adv = c === 'w' ? mat.diff : -mat.diff;
+  const isHumanMain = (!app.MODE.ai && c === 'w') || (!!app.MODE.ai && app.MODE.ai !== c);
+  const avId = isHumanMain ? app.PROF.avatar : app.MODE.ai === c ? 'storm' : 'flame';
+  const ratingBadge = isHumanMain && app.PROF.rating ? `<span>★ ${app.PROF.rating}</span>` : '';
+  const q = app.Q[c];
+  const preText = q ? `Queued ${sqnFrom(q.from)}→${sqnFrom(q.to)}` : '';
+
+  el.innerHTML = `
+    <div class="card-head">
+      <div class="card-av">${avSvg(avId, 34)}</div>
+      <div class="card-meta">
+        <div class="card-name">${escHtml(app.P[c])}</div>
+        <div class="card-sub">
+          <span>${c === 'w' ? 'Ivory Order' : 'Iron Legion'}</span>
+          ${ratingBadge}
+          ${adv > 0 ? `<span class="mat-adv">+${adv}</span>` : ''}
+          ${S.check[c] ? '<span class="tagchk">CHECK!</span>' : ''}
+        </div>
+      </div>
+    </div>
+    <div class="cd-row">
+      <span class="st" id="st-${c}">READY</span>
+      <small id="pre-tag-${c}">${preText}</small>
+    </div>
+    <div class="barw"><i id="bar-${c}"></i></div>
+    <div class="caps-tray">${S.cap[c].map((x) => `<span class="p mini ${x[0]}">${pc(x[1] as PieceType)}</span>`).join('') || '<small>No captures yet</small>'}</div>
+    <div class="card-foot"><span>Captured: <b>${S.cap[c].length}</b></span><span>Pieces left: <b>${left}</b></span><span>Mat: <b>${c === 'w' ? mat.w : mat.b}</b></span></div>`;
+}
+
+function sqnFrom(i: number): string {
+  return (F[i & 7] + (8 - (i >> 3))).toUpperCase();
+}
+
+export function render(): void {
+  const S = app.S;
+  if (!S) return;
+  const now = performance.now();
+
+  for (const c of ['w', 'b'] as const) {
+    const s = S.sel[c];
+    if (s !== null && (S.status !== 'play' || !S.b[s] || S.b[s]?.[0] !== c)) {
+      S.sel[c] = null;
+    }
+  }
+
+  const T: Record<number, number> = {};
+  if (app.OPT.legalInd) {
+    for (const c of ['w', 'b'] as const) {
+      const selSq = S.sel[c];
+      if (selSq !== null) {
+        for (const m of legal(S, selSq)) {
+          T[m.to] = S.b[m.to] || (m.cap !== undefined && m.cap !== m.to) ? 2 : T[m.to] || 1;
+        }
+      }
+    }
+  }
+
+  const ANL = app.OPT.threatInd !== 'off' ? analyzeBoard(S) : null;
+  const mySide: Color | null = app.MODE.ai ? (app.MODE.ai === 'w' ? 'b' : 'w') : null;
+
+  let h = '';
+  for (let n = 0; n < 64; n++) {
+    const i = app.FLIP ? 63 - n : n;
+    const p = S.b[i];
+    const r = i >> 3;
+    const f = i & 7;
+    let k = `sq ${(r + f) % 2 ? 'd' : 'l'}`;
+    const isSel = S.sel.w === i || S.sel.b === i;
+    if (isSel) k += ' sel';
+    if (T[i]) k += T[i] === 2 ? ' cp legal-target' : ' mv legal-target';
+    if (p && p[1] === 'K' && S.check[p[0] as Color]) k += ' chk';
+    if (S.last.includes(i)) k += ' last';
+    const recLeft = (S.rec[i] || 0) - now;
+    if (recLeft > 0) k += ' rec';
+    if (S.why === 'mate' && p && p[1] === 'K' && S.check[p[0] as Color]) k += ' mate';
+    if (app.Q.w?.from === i || app.Q.b?.from === i) k += ' qd-from';
+    if (app.Q.w?.to === i || app.Q.b?.to === i) k += ' qd-to';
+
+    if (S.status === 'play' && p) {
+      k += canInteractSide(p[0] as Color) ? ' can-grab' : ' no-grab';
+    }
+
+    let indHtml = '';
+    if (ANL && S.status === 'play') {
+      const enemy: Color | null = mySide ? (mySide === 'w' ? 'b' : 'w') : null;
+      if (app.OPT.threatInd === 'full' && enemy && ANL.atkBy[enemy].has(i) && !p) {
+        k += ' threat-sq';
+      }
+      if (p && (!mySide || p[0] === mySide)) {
+        if (ANL.hanging[i]) {
+          k += ' is-hanging';
+          indHtml += '<span class="ind-badge ind-hang" title="Hanging piece (undefended)">!</span>';
+        } else if (app.OPT.threatInd === 'full' && ANL.attacked[i] && p[1] !== 'K') {
+          indHtml += '<span class="ind-badge ind-atk" title="Under attack">⚔</span>';
+        }
+        if (app.OPT.threatInd === 'full' && ANL.defended[i] && p[1] !== 'K') {
+          indHtml += '<span class="ind-badge ind-def" title="Protected">🛡</span>';
+        }
+      }
+    }
+
+    let recHtml = '';
+    if (recLeft > 0) {
+      const pct = Math.max(0, Math.min(1, recLeft / S.rcd));
+      const dash = 251.2;
+      const off = dash * (1 - pct);
+      recHtml = `<svg class="rec-ring" data-rec="${i}" viewBox="0 0 100 100"><circle class="bg" cx="50" cy="50" r="40"/><circle class="fg" cx="50" cy="50" r="40" stroke-dasharray="${dash}" stroke-dashoffset="${off.toFixed(1)}"/></svg>`;
+    }
+
+    h += `<div class="${k}" data-i="${i}">${p ? `<span class="p ${p[0]}">${pc(p[1] as PieceType)}</span>` : ''}${recHtml}${indHtml}${f === (app.FLIP ? 7 : 0) ? `<em class="rk">${8 - r}</em>` : ''}${r === (app.FLIP ? 0 : 7) ? `<em class="fl">${F[f]}</em>` : ''}</div>`;
+  }
+
+  const bd = $('board');
+  if (bd) bd.innerHTML = h;
+  renderPremoveOverlay();
+
+  const mat = calcMaterial(S);
+  const topColor: Color = app.FLIP ? 'w' : 'b';
+  const botColor: Color = app.FLIP ? 'b' : 'w';
+  renderPlayerCard('card-top', topColor, mat);
+  renderPlayerCard('card-bot', botColor, mat);
+
+  const matPanel = $('mat-panel');
+  if (matPanel) {
+    const totMat = Math.max(1, mat.w + mat.b);
+    const wPct = Math.round((mat.w / totMat) * 100);
+    matPanel.innerHTML = `<h4>Material Balance</h4>
+      <div class="mat-bar"><div class="mat-w" style="width:${wPct}%"></div><div class="mat-b" style="width:${100 - wPct}%"></div></div>
+      <div class="mat-nums"><span>White: <b>${mat.w}</b></span><span>${mat.diff === 0 ? 'Even' : mat.diff > 0 ? `White +${mat.diff}` : `Black +${-mat.diff}`}</span><span>Black: <b>${mat.b}</b></span></div>`;
+  }
+
+  const cks = (['w', 'b'] as const)
+    .filter((c) => S.check[c])
+    .map((c) => `${c === 'w' ? 'WHITE' : 'BLACK'} IN CHECK!`);
+  const stEl = $('match-status');
+  if (stEl) {
+    stEl.textContent =
+      S.status === 'over'
+        ? S.why === 'mate'
+          ? 'CHECKMATE!'
+          : S.why === 'resign'
+            ? 'RESIGNATION'
+            : 'DRAW'
+        : cks.join(' · ') || 'In Play — No Turns';
+    stEl.className = 'status-pill' + (cks.length && S.status === 'play' ? ' in-check' : '');
+  }
+
+  const modeBadge = $('mode-badge');
+  if (modeBadge) {
+    modeBadge.textContent = app.MODE.ai ? `Vs AI (${app.MODE.lv})` : 'Local 2P';
+  }
+
+  const liveStats = $('live-stats');
+  if (liveStats) {
+    const recCount = Object.values(S.rec).filter((t) => t > now).length;
+    liveStats.innerHTML = `<h3>Match Statistics</h3>
+      <div class="stat-grid">
+        <div class="stat-cell"><small>Moves</small><b>${S.hist.length}</b></div>
+        <div class="stat-cell"><small>Captures (W/B)</small><b>${S.cap.w.length} / ${S.cap.b.length}</b></div>
+        <div class="stat-cell"><small>Checks (W/B)</small><b>${S.checks.w} / ${S.checks.b}</b></div>
+        <div class="stat-cell"><small>Recovering</small><b>${recCount} pc${recCount === 1 ? '' : 's'}</b></div>
+      </div>`;
+  }
+
+  const histEl = $('hist');
+  if (histEl) {
+    histEl.innerHTML =
+      S.hist
+        .slice()
+        .reverse()
+        .map(
+          (x, idx) =>
+            `<li class="${x.c}"><span>#${S.hist.length - idx}</span><b>${x.c === 'w' ? 'W' : 'B'}</b> ${NM[x.t]} ${x.from.toUpperCase()}→${x.to.toUpperCase()}${x.cap ? ' ×' + NM[x.cap] : ''}${x.promo ? ' =' + NM[x.promo] : ''}${x.castle ? ' (O-O' + (x.castle === 'Q' ? '-O' : '') + ')' : ''}<time>${(x.at / 1000).toFixed(1)}s</time></li>`
+        )
+        .join('') || '<li><small>No moves yet — either side may move first!</small></li>';
+  }
+
+  playFx();
+}

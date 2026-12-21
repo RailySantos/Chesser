@@ -2,7 +2,7 @@ services:
   - type: web
     name: chesser-server
     runtime: node
-    buildCommand: npm install
+    buildCommand: npm install && npm run build
     startCommand: npm start
     healthCheckPath: /health
     envVars:

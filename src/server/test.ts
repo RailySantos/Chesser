@@ -1,0 +1,274 @@
+import { spawn, ChildProcess } from 'child_process';
+import assert from 'assert';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import WebSocket from 'ws';
+import * as E from '../shared/engine';
+import * as G from './glicko';
+import {
+  ClientMsg,
+  GuestCreateResponse,
+  LeaderboardResponse,
+  ServerMsg,
+} from '../shared/types';
+
+const sleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
+let ok = 0;
+const t = (name: string, cond: unknown): void => {
+  assert(cond, name);
+  console.log('ok -', name);
+  ok++;
+};
+
+// 1. Cooldown sequence
+let T = E.fresh(0, 1000);
+t(
+  'cooldown sequence',
+  E.tryMove(T, 'w', 52, 36, 0).ok &&
+    E.tryMove(T, 'b', 12, 28, 200).ok &&
+    !E.tryMove(T, 'w', 62, 45, 500).ok &&
+    !E.tryMove(T, 'b', 6, 21, 700).ok &&
+    E.tryMove(T, 'w', 62, 45, 1000).ok &&
+    E.tryMove(T, 'b', 1, 18, 1200).ok
+);
+
+// 2. Capture recovery per piece
+T = E.fresh(0, 1000);
+T.b.fill(null);
+T.b[60] = 'wK';
+T.b[4] = 'bK';
+T.b[56] = 'wR';
+T.b[40] = 'bP';
+t(
+  'capture recovery per piece',
+  E.tryMove(T, 'w', 56, 40, 0).ok &&
+    E.tryMove(T, 'b', 4, 5, 100).ok &&
+    !E.tryMove(T, 'w', 40, 32, 1000).ok &&
+    E.tryMove(T, 'w', 60, 59, 1000).ok &&
+    E.tryMove(T, 'w', 40, 32, 2000).ok
+);
+
+// 3. Checkmate
+T = E.fresh(0, 1000);
+T.b.fill(null);
+T.b[60] = 'wK';
+T.b[7] = 'bK';
+T.b[14] = 'bP';
+T.b[15] = 'bP';
+T.b[56] = 'wR';
+t(
+  'checkmate',
+  E.tryMove(T, 'w', 56, 0, 0).ok &&
+    T.status === 'over' &&
+    T.winner === 'w' &&
+    T.why === 'mate'
+);
+
+// 4. Underpromotion to Knight
+T = E.fresh(0, 1000);
+T.b.fill(null);
+T.b[60] = 'wK';
+T.b[4] = 'bK';
+T.b[8] = 'wP';
+t(
+  'underpromotion to knight',
+  E.tryMove(T, 'w', 8, 0, 0, 'N').ok && T.b[0] === 'wN'
+);
+
+// 5. Castling
+T = E.fresh(0, 1000);
+T.b.fill(null);
+T.b[60] = 'wK';
+T.b[63] = 'wR';
+T.b[4] = 'bK';
+t(
+  'kingside castling',
+  E.tryMove(T, 'w', 60, 62, 0).ok && T.b[62] === 'wK' && T.b[61] === 'wR'
+);
+
+// 6. Glicko-1 update math
+const a = G.update({ rating: 1500, rd: 200 }, { rating: 1700, rd: 100 }, 1);
+const b = G.update({ rating: 1500, rd: 200 }, { rating: 1300, rd: 100 }, 1);
+const c = G.update({ rating: 1500, rd: 200 }, { rating: 1700, rd: 100 }, 0);
+t(
+  'glicko: beating stronger > beating weaker, loss lowers, RD shrinks',
+  a.rating > b.rating && c.rating < 1500 && a.rd < 200
+);
+
+interface TestClient {
+  ws: WebSocket;
+  next: <M extends ServerMsg>(pred: (m: ServerMsg) => m is M) => Promise<M>;
+  send: (msg: ClientMsg) => void;
+}
+
+async function runIntegration(): Promise<void> {
+  const port = 4599;
+  const dataFile = path.join(os.tmpdir(), 'chesser-test.json');
+  const rm = (): void => {
+    fs.rmSync(dataFile, { force: true });
+    fs.rmSync(dataFile + '.tmp', { force: true });
+  };
+  rm();
+
+  const srv: ChildProcess = spawn('node', ['dist/server/server/index.js'], {
+    env: { ...process.env, PORT: String(port), DATA_FILE: dataFile },
+    stdio: 'pipe',
+  });
+
+  const clients: WebSocket[] = [];
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      srv.on('error', reject);
+      srv.stdout?.on('data', (d: Buffer) => {
+        if (d.toString().includes('listening')) resolve();
+      });
+      srv.stderr?.on('data', (d: Buffer) => {
+        process.stderr.write(d);
+      });
+    });
+
+    const baseUrl = `http://localhost:${port}`;
+
+    const guest = async (name: string): Promise<GuestCreateResponse> => {
+      const resp = await fetch(`${baseUrl}/api/guest`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name, avatar: 'comet' }),
+      });
+      return (await resp.json()) as GuestCreateResponse;
+    };
+
+    const conn = async (g: GuestCreateResponse): Promise<TestClient> => {
+      const ws = new WebSocket(`ws://localhost:${port}/ws`);
+      clients.push(ws);
+      const q: ServerMsg[] = [];
+      const waiters: Array<{
+        pred: (m: ServerMsg) => boolean;
+        resolve: (m: ServerMsg) => void;
+      }> = [];
+
+      ws.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString()) as ServerMsg;
+        const idx = waiters.findIndex((w) => w.pred(msg));
+        if (idx >= 0) {
+          waiters.splice(idx, 1)[0].resolve(msg);
+        } else {
+          q.push(msg);
+        }
+      });
+
+      await new Promise<void>((resolve) => ws.on('open', () => resolve()));
+
+      const next = <M extends ServerMsg>(
+        pred: (m: ServerMsg) => m is M
+      ): Promise<M> =>
+        new Promise<M>((resolve) => {
+          const idx = q.findIndex(pred);
+          if (idx >= 0) {
+            resolve(q.splice(idx, 1)[0] as M);
+          } else {
+            waiters.push({
+              pred,
+              resolve: (m) => resolve(m as M),
+            });
+          }
+        });
+
+      const send = (msg: ClientMsg): void => ws.send(JSON.stringify(msg));
+      send({ t: 'hello', id: g.id, secret: g.secret });
+      await next((m): m is Extract<ServerMsg, { t: 'hello' }> => m.t === 'hello');
+      return { ws, next, send };
+    };
+
+    const g1 = await guest('Ann');
+    const g2 = await guest('Bob');
+    const A = await conn(g1);
+    const B = await conn(g2);
+
+    A.send({ t: 'create', ranked: true });
+    const roomMsg = await A.next(
+      (m): m is Extract<ServerMsg, { t: 'room' }> => m.t === 'room'
+    );
+    B.send({ t: 'join', code: roomMsg.code });
+
+    const sa = await A.next(
+      (m): m is Extract<ServerMsg, { t: 'state' }> => m.t === 'state'
+    );
+    const sb = await B.next(
+      (m): m is Extract<ServerMsg, { t: 'state' }> => m.t === 'state'
+    );
+    t('room paired, opposite colors', sa.you !== sb.you);
+
+    const W = sa.you === 'w' ? A : B;
+    const K = sa.you === 'w' ? B : A;
+
+    W.send({ t: 'move', from: 52, to: 36 });
+    await W.next((m): m is Extract<ServerMsg, { t: 'state' }> => m.t === 'state');
+    W.send({ t: 'move', from: 62, to: 45 });
+    const rj = await W.next(
+      (m): m is Extract<ServerMsg, { t: 'reject' }> => m.t === 'reject'
+    );
+    t('server rejects move during cooldown', rj.why === 'cooldown');
+
+    K.send({ t: 'move', from: 12, to: 28 });
+    const st = await K.next(
+      (m): m is Extract<ServerMsg, { t: 'state' }> =>
+        m.t === 'state' && m.hist.length === 2
+    );
+    t('opponent moves independently', st.hist.length === 2);
+
+    A.send({ t: 'chat', text: '<script>x</script> hi' });
+    const ch = await B.next(
+      (m): m is Extract<ServerMsg, { t: 'chat' }> => m.t === 'chat'
+    );
+    t('chat sanitized', !ch.text.includes('<'));
+
+    await sleep(1050);
+    W.send({ t: 'move', from: 62, to: 45 });
+    K.send({ t: 'move', from: 1, to: 18 });
+    await sleep(1050);
+    W.send({ t: 'move', from: 61, to: 34 });
+    K.send({ t: 'move', from: 5, to: 26 });
+    await sleep(300);
+
+    W.send({ t: 'resign' });
+    const ov = await K.next(
+      (m): m is Extract<ServerMsg, { t: 'over' }> => m.t === 'over'
+    );
+    t(
+      'ranked result applied after 6+ moves',
+      ov.rated &&
+        ov.ratings.b.delta > 0 &&
+        ov.ratings.w.delta < 0 &&
+        ov.ratings.b.provisional
+    );
+
+    const lbResp = await fetch(`${baseUrl}/api/leaderboard?me=${g1.id}`);
+    const lb = (await lbResp.json()) as LeaderboardResponse;
+    t(
+      'leaderboard from real data',
+      lb.total === 2 && lb.rows[0].rank === 1 && lb.me !== null && lb.me.rank >= 1
+    );
+
+    console.log(`${ok} checks passed`);
+  } finally {
+    for (const ws of clients) {
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        ws.terminate();
+      }
+    }
+    srv.kill();
+    rm();
+  }
+}
+
+runIntegration()
+  .then(() => process.exit(0))
+  .catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });

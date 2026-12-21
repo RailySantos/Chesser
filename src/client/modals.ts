@@ -1,0 +1,278 @@
+import {
+  NM,
+  PROMO_PIECES,
+  type Color,
+  type LeaderboardResponse,
+} from '../shared/types';
+import { calcMaterial } from './analysis';
+import { AU, sfx } from './audio';
+import { AVATARS, avSvg, getAchievements, pc } from './data';
+import { app, $, escHtml, fmtTime, toast } from './state';
+
+export function modal(html: string): void {
+  const mb = $('mb');
+  const m = $('m');
+  if (mb) mb.innerHTML = html;
+  if (m) m.hidden = false;
+}
+
+export function closeModal(): void {
+  const m = $('m');
+  if (m) m.hidden = true;
+  app.PENDING_PROMO = null;
+  sfx('modalClose', app.OPT.uiSfx);
+}
+
+export function updateMenuProfilePill(): void {
+  const el = $('menu-profile-pill');
+  if (!el) return;
+  const wr = app.PROF.games ? Math.round((app.PROF.wins / app.PROF.games) * 100) : 0;
+  el.innerHTML = `<span class="av-wrap">${avSvg(app.PROF.avatar, 30)}</span><span><div class="pname">${escHtml(app.PROF.name)}</div><div class="pmeta">${app.PROF.rating ? `★ ${app.PROF.rating} · ` : ''}${app.PROF.wins}W-${app.PROF.losses}L (${wr}%)</div></span>`;
+}
+
+export function openPromoPicker(c: Color): void {
+  sfx('modalOpen', app.OPT.uiSfx);
+  modal(`<h2>Promote Pawn</h2>
+    <p>Choose your new piece for ${c === 'w' ? 'Ivory Order (White)' : 'Iron Legion (Black)'}:</p>
+    <div class="promo-grid">
+      ${PROMO_PIECES.map((t) => `<button class="promo-btn pri" data-promo="${t}"><span class="p ${c}">${pc(t)}</span><span>${NM[t]}</span></button>`).join('')}
+    </div>
+    <button class="ghost-btn sm" data-a="promo-cancel">Cancel</button>`);
+}
+
+export function openSetup(): void {
+  const b = (k: 'vs' | 'lv' | 'me', v: string | number, label: string): string =>
+    `<button data-set="${k}:${v}" class="${String(app.SET[k]) === String(v) ? 'on' : ''}">${label}</button>`;
+  modal(`<h2>New Match</h2>
+    <h3>Game Mode</h3>
+    <div class="row">${b('vs', 0, 'Local 2 Players')}${b('vs', 1, 'Play Against AI')}</div>
+    ${
+      app.SET.vs
+        ? `<h3>AI Difficulty</h3><div class="row">${b('lv', 'easy', 'Easy')}${b('lv', 'medium', 'Medium')}${b('lv', 'hard', 'Hard')}</div>
+    <h3>Your Side</h3><div class="row">${b('me', 'w', 'Ivory Order (White)')}${b('me', 'b', 'Iron Legion (Black)')}</div>`
+        : ''
+    }
+    <h3>Match Type</h3>
+    <div class="row"><button class="on" disabled>Unranked (Local / AI)</button><button class="ghost-btn" disabled title="Online multiplayer will be connected in the next update">Ranked Online (Coming Soon)</button></div>
+    <div class="row" style="margin-top:16px">
+      <button class="pri" data-a="play">Start Battle</button>
+      <button class="ghost-btn" data-a="close">Cancel</button>
+    </div>`);
+}
+
+export function openProfile(): void {
+  const wr = app.PROF.games ? Math.round((app.PROF.wins / app.PROF.games) * 100) : 0;
+  const avgSec = app.PROF.games ? fmtTime(app.PROF.durMs / app.PROF.games) : '00:00';
+  modal(`<h2>Player Profile</h2>
+    <div style="display:flex;align-items:center;gap:14px;margin-bottom:12px">
+      <div style="width:68px;height:68px;border-radius:16px;overflow:hidden;border:3px solid var(--gold);flex-shrink:0">${avSvg(app.PROF.avatar, 64)}</div>
+      <div style="flex:1">
+        <label style="font-size:.76rem;color:var(--mu)">Username</label>
+        <input id="prof-name" type="text" value="${escHtml(app.PROF.name)}" maxlength="16" placeholder="Enter your name">
+      </div>
+    </div>
+    <h3>Choose Speed Avatar</h3>
+    <div class="av-grid">
+      ${AVATARS.map((a) => `<button type="button" class="av-tile ${app.PROF.avatar === a.id ? 'on' : ''}" data-av="${a.id}">${avSvg(a.id, 38)}<span>${a.name}</span></button>`).join('')}
+    </div>
+    <div class="kpi-grid">
+      <div class="kpi"><small>Rating</small><b>${app.PROF.rating ? app.PROF.rating : 'Unrated'}</b></div>
+      <div class="kpi"><small>Peak Rating</small><b>${app.PROF.peak ? app.PROF.peak : '—'}</b></div>
+      <div class="kpi"><small>Win Rate</small><b>${wr}%</b></div>
+      <div class="kpi"><small>Record (W-L-D)</small><b>${app.PROF.wins}-${app.PROF.losses}-${app.PROF.draws}</b></div>
+      <div class="kpi"><small>Total Captures</small><b>${app.PROF.captures}</b></div>
+      <div class="kpi"><small>Avg Duration</small><b>${avgSec}</b></div>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button class="pri" data-a="save-prof">Save Profile</button>
+      <button class="ghost-btn" data-a="close">Close</button>
+    </div>`);
+}
+
+export function openStats(): void {
+  const wr = app.PROF.games ? Math.round((app.PROF.wins / app.PROF.games) * 100) : 0;
+  const avgSec = app.PROF.games ? fmtTime(app.PROF.durMs / app.PROF.games) : '00:00';
+  const achs = getAchievements(app.PROF, fmtTime);
+  const recHtml = (app.PROF.recent || []).length
+    ? app.PROF.recent
+        .map(
+          (r) =>
+            `<div class="recent-row"><span class="badge-${r.res.toLowerCase()}">${r.res === 'W' ? 'WIN' : r.res === 'L' ? 'LOSS' : 'DRAW'}</span><span>vs <b>${escHtml(r.opp)}</b> <small>(${escHtml(r.mode)})</small></span><small>${r.moves} moves · ${fmtTime(r.durMs)}</small></div>`
+        )
+        .join('')
+    : '<p style="color:var(--mu);font-size:.86rem">No matches played yet. Finish a game to see your history here.</p>';
+
+  modal(`<h2>Statistics &amp; Achievements</h2>
+    <div class="kpi-grid">
+      <div class="kpi"><small>Total Games</small><b>${app.PROF.games}</b></div>
+      <div class="kpi"><small>Wins / Losses</small><b>${app.PROF.wins} / ${app.PROF.losses}</b></div>
+      <div class="kpi"><small>Win Rate</small><b>${wr}%</b></div>
+      <div class="kpi"><small>Total Captures</small><b>${app.PROF.captures}</b></div>
+      <div class="kpi"><small>Best Streak</small><b>${app.PROF.bestStreak || 0}</b></div>
+      <div class="kpi"><small>Avg Match</small><b>${avgSec}</b></div>
+    </div>
+    <h3>Achievements</h3>
+    <div class="ach-grid">
+      ${achs.map((a) => `<div class="ach ${a.ok ? 'unlocked' : ''}"><span class="a-ico">${a.ico}</span><div><b>${a.name}</b><small>${a.desc}</small></div></div>`).join('')}
+    </div>
+    <h3>Recent Matches</h3>
+    <div class="recent-list">${recHtml}</div>
+    <div class="row" style="margin-top:12px"><button class="pri" data-a="close">Done</button></div>`);
+}
+
+let lbFetchSeq = 0;
+
+export async function refreshLeaderboardBody(): Promise<void> {
+  const bodyEl = $('lb-body');
+  if (!bodyEl) return;
+  const seq = ++lbFetchSeq;
+
+  try {
+    const mePart = app.PROF.id ? `&me=${encodeURIComponent(app.PROF.id)}` : '';
+    const url = `/api/leaderboard?sort=${app.LB_SORT}&q=${encodeURIComponent(app.LB_QUERY)}&size=25${mePart}`;
+    const resp = await fetch(url, { headers: { accept: 'application/json' } });
+    if (!resp.ok) throw new Error('offline');
+    const data = (await resp.json()) as LeaderboardResponse;
+    if (seq !== lbFetchSeq) return;
+
+    const latestBody = $('lb-body');
+    if (!latestBody) return;
+
+    if (!data.rows || !data.rows.length) {
+      latestBody.innerHTML = `<div class="lb-empty"><b>No ranked players yet.</b><br><small>Rankings appear here automatically once players complete online ranked matches. No fake data is shown.</small></div>`;
+      return;
+    }
+
+    const medals = ['🥇', '🥈', '🥉'];
+    latestBody.innerHTML = `<table class="lb-table">
+      <thead><tr><th>#</th><th>Player</th><th>Rating</th><th>Peak</th><th>Games</th><th>Win%</th></tr></thead>
+      <tbody>${data.rows
+        .map((r) => {
+          const wr = r.games ? Math.round((r.wins / r.games) * 100) : 0;
+          const cls = r.rank <= 3 ? `lb-top${r.rank}` : '';
+          return `<tr class="${cls}"><td><b>${medals[r.rank - 1] || r.rank}</b></td><td style="display:flex;align-items:center;gap:6px">${avSvg(r.avatar, 24)}<span>${escHtml(r.name)}</span></td><td><b>${r.rating}</b>${r.provisional ? '<small title="Provisional">?</small>' : ''}</td><td>${r.peak}</td><td>${r.games}</td><td>${wr}%</td></tr>`;
+        })
+        .join('')}</tbody></table>`;
+  } catch {
+    if (seq !== lbFetchSeq) return;
+    const latestBody = $('lb-body');
+    if (latestBody) {
+      latestBody.innerHTML = `<div class="lb-empty"><b>Leaderboard awaits online connection.</b><br><small>Your local stats are tracked in Profile &amp; Statistics (${app.PROF.wins}W–${app.PROF.losses}L). Global Glicko ratings will populate automatically once online ranked play is enabled.</small></div>`;
+    }
+  }
+}
+
+export function openLeaderboard(): void {
+  modal(`<h2>Global Leaderboard</h2>
+    <div class="row">
+      <button data-lbsort="rating" class="${app.LB_SORT === 'rating' ? 'on' : ''}">Current Rating</button>
+      <button data-lbsort="peak" class="${app.LB_SORT === 'peak' ? 'on' : ''}">Peak Rating</button>
+    </div>
+    <input id="lb-q" type="text" value="${escHtml(app.LB_QUERY)}" placeholder="Search player username...">
+    <div id="lb-body"><div class="lb-empty">Checking leaderboard data...</div></div>
+    <div class="row" style="margin-top:12px"><button class="pri" data-a="close">Close</button></div>`);
+  void refreshLeaderboardBody();
+}
+
+export function openSettings(testRes?: string): void {
+  const ob = (
+    k: keyof typeof app.OPT,
+    v: string | boolean,
+    label: string
+  ): string =>
+    `<button data-opt="${k}:${v}" class="${String(app.OPT[k]) === String(v) ? 'on' : ''}">${label}</button>`;
+  const soundPreviews = ['move', 'cap', 'check', 'promo', 'defend', 'premoveQueue', 'recEnd'];
+
+  modal(`<h2>Settings</h2>
+    <h3>Move Cooldown (Local / AI)</h3>
+    <div class="row">${[500, 1000, 1500, 2000, 3000].map((v) => `<button data-cd="${v}" class="${v === app.CD ? 'on' : ''}">${v / 1000}s</button>`).join('')}</div>
+    <h3>Board &amp; Piece Appearance</h3>
+    <div class="row">${ob('board', 'oak', 'Classic Oak')}${ob('board', 'walnut', 'Dark Walnut')}${ob('board', 'maple', 'Royal Maple')}</div>
+    <div class="row">${ob('pieces', 'classic', 'Ivory & Iron')}${ob('pieces', 'royal', 'Gold & Obsidian')}${ob('pieces', 'parchment', 'Parchment')}</div>
+    <h3>Gameplay &amp; Indicators</h3>
+    <div class="row">${ob('legalInd', true, 'Legal Moves: On')}${ob('legalInd', false, 'Legal Moves: Off')}</div>
+    <div class="row">${ob('threatInd', 'off', 'Threats: Off')}${ob('threatInd', 'basic', 'Threats: Basic')}${ob('threatInd', 'full', 'Threats: Full')}</div>
+    <div class="row">${ob('autoQueen', false, 'Promotion Picker')}${ob('autoQueen', true, 'Auto-Queen')}</div>
+    <div class="row">${ob('anim', 'full', 'Anim: Full')}${ob('anim', 'subtle', 'Anim: Subtle')}${ob('anim', 'off', 'Reduced Motion')}</div>
+    <div class="row">${ob('cursor', true, 'Wood Cursor: On')}${ob('cursor', false, 'System Cursor')}</div>
+    <h3>Sound &amp; Audio</h3>
+    <div class="row">
+      <button data-mute="1" class="${AU.mute ? 'on' : ''}">${AU.mute ? 'Muted' : 'Mute All'}</button>
+      ${ob('uiSfx', true, 'UI Sounds: On')}${ob('uiSfx', false, 'UI Sounds: Off')}
+    </div>
+    <div class="row">${soundPreviews.map((k) => `<button class="ghost-btn sm" data-snd="${k}">${k}</button>`).join('')}</div>
+    <small>Master Volume</small><input type="range" id="vm" min="0" max="100" value="${Math.round(AU.m * 100)}">
+    <small>Effects Volume</small><input type="range" id="vs" min="0" max="100" value="${Math.round(AU.s * 100)}">
+    <h3>Local 2P Opponent Name</h3>
+    <input id="n2" type="text" value="${escHtml(app.player2Name)}" maxlength="16">
+    <div class="row"><button class="ghost-btn sm" data-a="test">Run Rules Self-Test</button></div>
+    <div class="res">${testRes || ''}</div>
+    <div class="row" style="margin-top:12px"><button class="pri" data-a="close">Done</button></div>`);
+}
+
+export function openHow(): void {
+  modal(`<h2>How to Play CHESSER</h2>
+    <ol>
+      <li><b>No turns!</b> Both players can move at any time on the same board.</li>
+      <li><b>1-Second Cooldown:</b> Every move starts your side's independent cooldown. Your opponent's cooldown never affects you.</li>
+      <li><b>1.5-Second Capture Recovery:</b> A piece that captures an enemy piece shows a circular blue recovery ring for 1.5s before <i>that specific piece</i> can move again. Your other pieces stay free to move!</li>
+      <li><b>Smooth Controls &amp; Premoves:</b> Click-to-move or drag-and-drop seamlessly. Dragging or clicking a legal destination while on cooldown or recovering queues a <b>premove</b> (blue dashed arrow) that fires automatically the instant you are ready!</li>
+      <li><b>Right-click or press Esc</b> to cancel a selection or queued premove.</li>
+      <li><b>Win by Checkmate:</b> Standard chess rules apply (castling, en passant, promotion, check).</li>
+    </ol>
+    <div class="row" style="margin-top:14px"><button class="pri" data-a="close">Got It!</button></div>`);
+}
+
+export function showMatchSummary(dur: number): void {
+  const S = app.S;
+  if (!S) return;
+  const w = S.winner;
+  const l: Color = w === 'w' ? 'b' : 'w';
+  const mat = calcMaterial(S);
+  const wLeft = S.b.filter((x) => x && x[0] === 'w').length;
+  const bLeft = S.b.filter((x) => x && x[0] === 'b').length;
+  const title = !w
+    ? 'DRAW'
+    : S.why === 'resign'
+      ? `${w === 'w' ? 'WHITE' : 'BLACK'} WINS!`
+      : `CHECKMATE!<br>${w === 'w' ? 'WHITE' : 'BLACK'} WINS`;
+  const sub = !w
+    ? 'Stalemate — no legal moves remaining.'
+    : `Winner: <b>${escHtml(app.P[w])}</b> (${w === 'w' ? 'White' : 'Black'}) · Loser: ${escHtml(app.P[l])}`;
+
+  modal(`<p class="win">${title}</p>
+    <p style="text-align:center">${sub}</p>
+    <div class="kpi-grid">
+      <div class="kpi"><small>Duration</small><b>${fmtTime(dur)}</b></div>
+      <div class="kpi"><small>Total Moves</small><b>${S.hist.length}</b></div>
+      <div class="kpi"><small>Captures (W/B)</small><b>${S.cap.w.length} / ${S.cap.b.length}</b></div>
+      <div class="kpi"><small>Pieces Left</small><b>${wLeft} / ${bLeft}</b></div>
+      <div class="kpi"><small>Material (W/B)</small><b>${mat.w} / ${mat.b}</b></div>
+      <div class="kpi"><small>Checks (W/B)</small><b>${S.checks.w} / ${S.checks.b}</b></div>
+    </div>
+    <p style="font-size:.82rem;color:var(--mu);text-align:center">Local &amp; AI games are unrated. Global rating changes apply to online ranked matches.</p>
+    <div class="row" style="justify-content:center;margin-top:14px">
+      <button class="pri" data-a="play">Rematch</button>
+      <button class="ghost-btn" data-a="share-result">Share Result</button>
+      <button class="ghost-btn" data-a="stats">Match History</button>
+      <button class="ghost-btn" data-a="menu">Main Menu</button>
+    </div>`);
+}
+
+export function shareMatchResult(): void {
+  const S = app.S;
+  if (!S) return;
+  const mat = calcMaterial(S);
+  const outcome = S.winner
+    ? `${app.P[S.winner]} defeated ${app.P[S.winner === 'w' ? 'b' : 'w']} (${S.why})`
+    : 'Draw (stalemate)';
+  const txt = `CHESSER — Real-Time Battle Chess\n${outcome}\nDuration: ${fmtTime(S.durMs || 0)} | Moves: ${S.hist.length} | Captures: ${S.cap.w.length}-${S.cap.b.length} | Material: ${mat.w}-${mat.b}`;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard
+      .writeText(txt)
+      .then(() => toast('Match summary copied to clipboard!'))
+      .catch(() => toast('Could not copy summary'));
+  } else {
+    toast('Result ready: ' + outcome);
+  }
+}
