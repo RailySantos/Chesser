@@ -39,10 +39,10 @@
 <!-- MAIN MENU -->
 <main id="menu">
   <header class="menu-top-bar">
-    <div class="status-chip">
-      <span class="chip-dot"></span>
-      <span>LOCAL &amp; AI READY</span>
-    </div>
+    <button type="button" class="status-chip clickable" id="conn-chip" data-a="account" aria-label="Online Status and Account">
+      <span class="chip-dot" id="conn-dot"></span>
+      <span id="conn-label">LOCAL / CONNECTING</span>
+    </button>
     <button class="profile-pill clickable" data-a="profile" id="menu-profile-pill" aria-label="Open Player Profile"></button>
   </header>
 
@@ -63,13 +63,13 @@
         <span>PLAY CHESSER</span>
       </button>
 
-      <button class="mode-btn" data-a="quick-local">
+      <button class="mode-btn online-btn" data-a="online-lobby">
         <span class="mode-ico-wrap">
-          <svg class="btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zm7.5 0a2.8 2.8 0 1 0 0-5.6 2.8 2.8 0 0 0 0 5.6zM3.5 19.2c0-2.7 2.5-4.7 5.5-4.7s5.5 2 5.5 4.7v.8h-11v-.8zm12.2.8v-.8c0-1.5-.6-2.8-1.5-3.8a4.7 4.7 0 0 1 2.3-.6c2.5 0 4.5 1.7 4.5 4.1v1.1h-5.3z" fill="currentColor"/></svg>
+          <svg class="btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm7.9 9h-3.1a15.3 15.3 0 0 0-1.4-5A8 8 0 0 1 19.9 11zM12 4.1c1 1.4 1.8 3.9 2.1 6.9H9.9c.3-3 1.1-5.5 2.1-6.9zM4.1 13h3.1c.2 1.8.6 3.5 1.4 5A8 8 0 0 1 4.1 13zm3.1-2H4.1a8 8 0 0 1 4.5-5c-.8 1.5-1.2 3.2-1.4 5zm4.8 8.9c-1-1.4-1.8-3.9-2.1-6.9h4.2c-.3 3-1.1 5.5-2.1 6.9zm3.4-1.9c.8-1.5 1.2-3.2 1.4-5h3.1a8 8 0 0 1-4.5 5z" fill="currentColor"/></svg>
         </span>
         <span class="mode-txt">
-          <strong>Local Multiplayer</strong>
-          <small>2 players, 1 screen</small>
+          <strong>Play Online</strong>
+          <small>Global 1v1 · Private Rooms</small>
         </span>
       </button>
 
@@ -180,6 +180,7 @@
         <h3>Move History</h3>
         <ol id="hist"></ol>
       </section>
+      <section class="panel chat-box" id="online-chat-box" hidden></section>
       <div class="game-actions">
         <button class="ghost-btn sm act-btn" data-a="flip">
           <svg class="btn-ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h11l-3-3 1.4-1.4L21.8 8l-5.4 5.4L15 12l3-3H7V7zm10 10H6l3 3-1.4 1.4L2.2 16l5.4-5.4L9 12l-3 3h11v2z" fill="currentColor"/></svg>

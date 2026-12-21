@@ -16,6 +16,7 @@ import {
 import { calcMaterial } from './analysis';
 import { AU, sfx } from './audio';
 import { AVATARS, avSvg, getAchievements, getAvatarDef, pc } from './data';
+import { getAuthHeaders, getAuthQuery, type OverMsg } from './net';
 import { app, $, escHtml, fmtTime, toast } from './state';
 import { renderTutorialHtml, setTutorialStep } from './tutorial';
 import type { AvatarCategory } from './types';
@@ -106,18 +107,18 @@ export function openSetup(): void {
         ? `<p style="font-size:.82rem;color:var(--gold-hi);margin:2px 0 6px"><b>Capture everything. Survive the board.</b> Checkmate triggers a <b>Checkmate Freeze</b> capture window (3s–8s by speed, <b>4s</b> at 1s cooldown), followed by <b>Royal Reprieve</b>.</p>`
         : ''
     }
-    <h3>Game Mode</h3>
-    <div class="row">${b('vs', 0, 'Local 2 Players')}${b('vs', 1, 'Play Against AI')}</div>
+    <h3>Play Online</h3>
+    <div class="row"><button type="button" class="pri" style="flex:1" data-a="online-lobby">Play Online (Global 1v1 &amp; Private Rooms)</button></div>
+    <h3>Offline Practice</h3>
+    <div class="row">${b('vs', 0, 'Local 2 Players (Same Screen)')}${b('vs', 1, 'Play Against AI')}</div>
     ${
       app.SET.vs
         ? `<h3>AI Difficulty</h3><div class="row">${b('lv', 'easy', 'Easy')}${b('lv', 'medium', 'Medium')}${b('lv', 'hard', 'Hard')}</div>
     <h3>Your Side</h3><div class="row">${b('me', 'w', 'Ivory Order (White)')}${b('me', 'b', 'Iron Legion (Black)')}</div>`
         : ''
     }
-    <h3>Match Type</h3>
-    <div class="row"><button class="on" disabled>Unranked (Local / AI)</button><button class="ghost-btn" disabled title="Online multiplayer will be connected in the next update">Ranked Online (Coming Soon)</button></div>
     <div class="row" style="margin-top:16px">
-      <button class="pri" data-a="play">Start Battle</button>
+      <button class="pri" data-a="play">Start Offline Battle</button>
       <button class="ghost-btn" data-a="close">Cancel</button>
     </div>`);
 }
@@ -247,13 +248,72 @@ export function openStats(): void {
       <div class="kpi"><small>Best Streak</small><b>${app.PROF.bestStreak || 0}</b></div>
       <div class="kpi"><small>Avg Match</small><b>${avgSec}</b></div>
     </div>
-    <h3>Recent Matches (Click Replay to Review Board)</h3>
+    <h3>Online Matches (Cloud History)</h3>
+    <div class="recent-list" id="cloud-matches"><small style="color:var(--mu)">Checking online match history...</small></div>
+    <h3>Local Matches (Click Replay to Review Board)</h3>
     <div class="recent-list">${recHtml}</div>
     <h3>Achievements (${achs.filter((a) => a.ok).length} / ${achs.length})</h3>
     <div class="ach-grid">
       ${achs.map((a) => `<div class="ach ${a.ok ? 'unlocked' : ''}"><span class="a-ico">${a.ico}</span><div><b>${a.name}</b><small>${a.desc}</small></div></div>`).join('')}
     </div>
     <div class="row" style="margin-top:12px"><button class="pri" data-a="close">Done</button></div>`);
+
+  void refreshCloudMatchHistory();
+}
+
+async function refreshCloudMatchHistory(): Promise<void> {
+  const el = $('cloud-matches');
+  if (!el) return;
+  try {
+    const q = getAuthQuery();
+    const resp = await fetch(`/api/matches${q ? '?' + q : ''}`, {
+      headers: { accept: 'application/json', ...getAuthHeaders() },
+    });
+    if (!resp.ok) throw new Error('offline');
+    const data = (await resp.json()) as {
+      matches?: Array<{
+        id: string;
+        mode: string;
+        cdMs: number;
+        ranked: boolean;
+        rated: boolean;
+        result: 'W' | 'L' | 'D';
+        why: string;
+        oppName: string;
+        durMs: number;
+        ts: number;
+      }>;
+    };
+    const curEl = $('cloud-matches');
+    if (!curEl) return;
+    const rows = data.matches || [];
+    if (!rows.length) {
+      curEl.innerHTML =
+        '<small style="color:var(--mu)">No completed online matches yet. Play Online to build your cloud history!</small>';
+      return;
+    }
+    curEl.innerHTML = rows
+      .map((m) => {
+        const dt = new Date(m.ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+        const cdTxt = `${(m.cdMs / 1000).toFixed(m.cdMs % 1000 ? 1 : 0)}s`;
+        const modeTxt = `${m.mode === 'supreme' ? 'Supreme' : 'Classic'} · ${m.ranked ? 'Ranked' : 'Casual'}`;
+        return `<div class="recent-row recent-rich">
+          <span class="badge-${m.result.toLowerCase()}">${m.result === 'W' ? 'WIN' : m.result === 'L' ? 'LOSS' : 'DRAW'}</span>
+          <div class="rec-info">
+            <div><b>vs ${escHtml(m.oppName)}</b> <small class="rec-mode">${escHtml(modeTxt)} · ${cdTxt}</small></div>
+            <small class="rec-sub">${fmtTime(m.durMs)} · ${escHtml(m.why)} · ${dt}</small>
+          </div>
+          <button type="button" class="pri sm rec-rp-btn" data-replay-server-id="${escHtml(m.id)}">▶ Replay</button>
+        </div>`;
+      })
+      .join('');
+  } catch {
+    const curEl = $('cloud-matches');
+    if (curEl) {
+      curEl.innerHTML =
+        '<small style="color:var(--mu)">Connect to the Chesser server to view cloud match replays.</small>';
+    }
+  }
 }
 
 let lbFetchSeq = 0;
@@ -441,6 +501,48 @@ export function showMatchSummary(dur: number): void {
       <button class="ghost-btn" data-replay-idx="0">▶ Replay Match</button>
       <button class="ghost-btn" data-a="share-result">Share Result</button>
       <button class="ghost-btn" data-a="stats">Match History</button>
+      <button class="ghost-btn" data-a="menu">Main Menu</button>
+    </div>`);
+}
+
+export function showOnlineMatchSummary(msg: OverMsg): void {
+  const mySide: Color = app.MODE.myColor || 'w';
+  const oppSide: Color = mySide === 'w' ? 'b' : 'w';
+  const w = msg.winner;
+  const myR = msg.ratings[mySide];
+  const oppR = msg.ratings[oppSide];
+  const deltaStr = msg.rated
+    ? `${myR.delta >= 0 ? '+' : ''}${myR.delta} Elo`
+    : msg.voidWhy
+      ? `Unrated (${msg.voidWhy})`
+      : 'Casual (Unrated)';
+  const deltaColor = !msg.rated ? 'var(--mu)' : myR.delta >= 0 ? 'var(--ok)' : '#ff7878';
+  const title = !w
+    ? 'DRAW'
+    : w === mySide
+      ? 'VICTORY!'
+      : 'DEFEAT';
+
+  modal(`<p class="win">${title}</p>
+    <p style="text-align:center">
+      <b>${escHtml(app.P[mySide])}</b> vs <b>${escHtml(app.P[oppSide])}</b><br>
+      <small style="color:var(--mu)">${escHtml(formatEndReason(msg.why))}</small>
+    </p>
+    <div style="display:flex;align-items:center;justify-content:center;gap:10px;background:#2b180c;border:2px solid #8a5c34;border-radius:12px;padding:10px;margin:8px 0">
+      ${renderRankPillHtml(myR.after)}
+      <b>★ ${myR.after}</b>
+      <span style="font-weight:800;color:${deltaColor}">(${escHtml(deltaStr)})</span>
+      <small style="color:var(--mu)">Opp: ★ ${oppR.after}</small>
+    </div>
+    <div class="kpi-grid">
+      <div class="kpi"><small>Duration</small><b>${fmtTime(msg.stats.durMs)}</b></div>
+      <div class="kpi"><small>Total Moves</small><b>${msg.stats.moves}</b></div>
+      <div class="kpi"><small>Captures (W/B)</small><b>${msg.stats.captures.w} / ${msg.stats.captures.b}</b></div>
+    </div>
+    <div class="row" style="justify-content:center;margin-top:14px">
+      <button class="pri" data-a="online-rematch">${app.MODE.rematchOffered ? 'Accept Rematch!' : 'Request Rematch'}</button>
+      ${msg.matchId ? `<button class="ghost-btn" data-replay-server-id="${escHtml(msg.matchId)}">▶ Replay Match</button>` : ''}
+      <button class="ghost-btn" data-a="online-lobby">Find New Match</button>
       <button class="ghost-btn" data-a="menu">Main Menu</button>
     </div>`);
 }

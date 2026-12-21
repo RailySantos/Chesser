@@ -68,6 +68,13 @@ export interface MatchMode {
   lv: Difficulty;
   ranked: boolean;
   gameMode: GameMode;
+  online?: boolean;
+  myColor?: Color | null;
+  roomCode?: string | null;
+  oppAvatar?: AvatarId | null;
+  oppRating?: number | null;
+  oppOnline?: boolean;
+  rematchOffered?: boolean;
 }
 
 export interface SetupConfig {

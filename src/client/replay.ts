@@ -39,6 +39,22 @@ export function openReplayByIndex(recentIdx: number): void {
   openReplayRecord(match.replay);
 }
 
+export async function openReplayByServerId(matchId: string): Promise<void> {
+  try {
+    const resp = await fetch(`/api/matches/${encodeURIComponent(matchId)}`, {
+      headers: { accept: 'application/json' },
+    });
+    if (!resp.ok) return;
+    const data = (await resp.json()) as { match?: { replayJson?: MatchReplayRecord } };
+    const rec = data.match?.replayJson;
+    if (rec && Array.isArray(rec.frames) && rec.frames.length) {
+      openReplayRecord(rec);
+    }
+  } catch {
+    // Ignore offline error
+  }
+}
+
 export function openReplayRecord(record: MatchReplayRecord): void {
   stopReplayPlayback();
   activeReplay = record;

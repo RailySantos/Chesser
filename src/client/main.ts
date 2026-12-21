@@ -6,10 +6,12 @@ import { aiPick } from './ai';
 import { AU, sfx, type SfxName } from './audio';
 import {
   aiStep,
+  applyOnlineState,
   bindBoardControls,
   cancelPremove,
   execMove,
   finishLocalGame,
+  handleOnlineOver,
   startMatch,
 } from './controls';
 import { pc } from './data';
@@ -29,8 +31,33 @@ import {
   shareMatchResult,
   updateMenuProfilePill,
 } from './modals';
+import {
+  clearActiveRoom,
+  connectOnline,
+  consumeAuthHashFromUrl,
+  getAuthBody,
+  getAuthHeaders,
+  isGuestSession,
+  sendCancelOnline,
+  sendJoinRoom,
+  sendOnlineRematch,
+  sendOnlineResign,
+  setOnlineCallbacks,
+  type ConnStatus,
+} from './net';
+import {
+  appendMatchChat,
+  handleIncomingDm,
+  openAccountModal,
+  openDmModal,
+  openOnlineLobby,
+  refreshOnlineLobbyIfOpen,
+  sendFriendChallenge,
+  showIncomingInviteToast,
+  type DmEntry,
+} from './online-ui';
 import { render } from './render';
-import { app, $, applyVisualPrefs, cardElFor, fmtTime, toast } from './state';
+import { app, $, applyVisualPrefs, cardElFor, fmtTime, say, toast } from './state';
 import { loadStorage, saveStorage } from './storage';
 import {
   openFriends,
@@ -49,6 +76,7 @@ import {
   closeReplay,
   isReplayOpen,
   openReplayByIndex,
+  openReplayByServerId,
   replayBackToHistory,
   replayCycleSpeed,
   replayGoTo,
@@ -66,7 +94,7 @@ function tick(): void {
     // Pause premove auto-execution & timer display while a human pawn promotion picker is open
     const promoPaused = app.PENDING_PROMO !== null;
 
-    if (S.status === 'play' && S.mode === 'supreme' && S.supreme?.freeze) {
+    if (S.status === 'play' && !app.MODE.online && S.mode === 'supreme' && S.supreme?.freeze) {
       const fz = S.supreme.freeze;
       const fzLeft = Math.max(0, fz.until - now);
       const hud = $('supreme-hud');
@@ -291,6 +319,23 @@ function bindGlobalEvents(): void {
       return;
     }
 
+    if (t.dataset.frDm) {
+      sfx('modalOpen', app.OPT.uiSfx);
+      void openDmModal(t.dataset.frDm, t.dataset.frName || 'Friend');
+      return;
+    }
+
+    if (t.dataset.frChal) {
+      void sendFriendChallenge(t.dataset.frChal);
+      return;
+    }
+
+    if (t.dataset.replayServerId) {
+      sfx('modalOpen', app.OPT.uiSfx);
+      void openReplayByServerId(t.dataset.replayServerId);
+      return;
+    }
+
     if (t.dataset.tutStep !== undefined) {
       sfx('tab', app.OPT.uiSfx);
       openHow(Number(t.dataset.tutStep));
@@ -442,6 +487,15 @@ function bindGlobalEvents(): void {
     if (a === 'setup') {
       sfx('modalOpen', app.OPT.uiSfx);
       openSetup();
+    } else if (a === 'online-lobby') {
+      sfx('modalOpen', app.OPT.uiSfx);
+      openOnlineLobby();
+    } else if (a === 'account') {
+      sfx('modalOpen', app.OPT.uiSfx);
+      void openAccountModal();
+    } else if (a === 'online-rematch') {
+      sendOnlineRematch();
+      toast('Rematch request sent!');
     } else if (a === 'quick-local') {
       app.SET.gameMode = 'classic';
       app.SET.vs = 0;
@@ -469,6 +523,18 @@ function bindGlobalEvents(): void {
       else app.P.w = app.PROF.name;
       saveStorage();
       updateMenuProfilePill();
+      if (app.PROF.id) {
+        void fetch('/api/guest', {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json', ...getAuthHeaders() },
+          body: JSON.stringify({
+            ...getAuthBody(),
+            name: app.PROF.name,
+            avatar: app.PROF.avatar,
+            missionsJson: app.PROF.missions,
+          }),
+        }).catch(() => undefined);
+      }
       sfx('confirm', app.OPT.uiSfx);
       toast('Profile saved!');
       closeModal();
@@ -510,6 +576,11 @@ function bindGlobalEvents(): void {
         <div class="row" style="margin-top:14px"><button class="danger" data-a="resign-do">Yes, Resign</button><button class="ghost-btn" data-a="close">Keep Playing</button></div>`);
     } else if (a === 'resign-do') {
       if (!app.S || app.S.status !== 'play') return;
+      if (app.MODE.online) {
+        sendOnlineResign();
+        if (m) m.hidden = true;
+        return;
+      }
       const loser: Color = app.MODE.ai ? (app.MODE.ai === 'w' ? 'b' : 'w') : 'w';
       app.S.status = 'over';
       app.S.winner = loser === 'w' ? 'b' : 'w';
@@ -536,6 +607,13 @@ function bindGlobalEvents(): void {
       }
     } else if (a === 'menu') {
       closePromoPicker();
+      if (app.MODE.online) {
+        sendCancelOnline();
+        clearActiveRoom();
+        app.MODE.online = false;
+        const chatBox = $('online-chat-box');
+        if (chatBox) chatBox.hidden = true;
+      }
       document.body.classList.remove('mode-supreme');
       delete document.body.dataset.atmo;
       app.ATMO = 'calm';
@@ -723,9 +801,94 @@ function bindGlobalEvents(): void {
   });
 }
 
+function updateConnChip(st: ConnStatus): void {
+  const dot = $('conn-dot');
+  const lbl = $('conn-label');
+  if (dot) {
+    dot.style.background =
+      st === 'connected' ? 'var(--ok)' : st === 'offline' ? '#a68d70' : 'var(--gold)';
+    dot.style.boxShadow =
+      st === 'connected' ? '0 0 8px var(--ok)' : 'none';
+  }
+  if (lbl) {
+    lbl.textContent =
+      st === 'connected'
+        ? isGuestSession()
+          ? 'ONLINE · GUEST'
+          : 'ONLINE · GOOGLE'
+        : st === 'connecting' || st === 'reconnecting'
+          ? 'CONNECTING...'
+          : 'LOCAL / OFFLINE';
+  }
+}
+
 /* Boot */
 loadStorage();
 applyVisualPrefs();
+const authHash = consumeAuthHashFromUrl();
+if (authHash.error) toast(`Sign-in note: ${authHash.error}`);
+if (authHash.token) toast('Signed in with Google!');
+
+setOnlineCallbacks({
+  onConnChange(st) {
+    updateConnChip(st);
+    refreshOnlineLobbyIfOpen();
+  },
+  onAuthUpdate() {
+    updateMenuProfilePill();
+    updateConnChip('connected');
+  },
+  onQueued() {
+    openOnlineLobby({ queued: true });
+  },
+  onRoomCreated(info) {
+    openOnlineLobby({ roomCode: info.code });
+  },
+  onState(msg) {
+    applyOnlineState(msg);
+  },
+  onReject(msg) {
+    if (msg.why === 'cooldown') say('Still on cooldown!');
+    else if (msg.why === 'recovering') say('Piece is recovering from capture!');
+    else if (msg.why === 'frozen') say('FROZEN during Checkmate Freeze!');
+    else if (msg.why === 'illegal') {
+      sfx('returnSnap', app.OPT.uiSfx);
+      say('Illegal move');
+    }
+  },
+  onChat(msg) {
+    appendMatchChat(msg);
+  },
+  onOver(msg) {
+    handleOnlineOver(msg);
+  },
+  onOppStatus(online, graceMs) {
+    app.MODE.oppOnline = online;
+    toast(
+      online
+        ? 'Opponent reconnected!'
+        : `Opponent disconnected (${Math.round((graceMs || 60000) / 1000)}s grace)`
+    );
+    render();
+  },
+  onRematchOffer() {
+    app.MODE.rematchOffered = true;
+    toast('Opponent offered a rematch!');
+  },
+  onDm(msg) {
+    handleIncomingDm(msg.fromId, msg.fromName, msg.message as DmEntry);
+  },
+  onFriendInvite(inv) {
+    showIncomingInviteToast(inv);
+  },
+  onFriendInviteDeclined() {
+    toast('Friend declined your match challenge.');
+  },
+  onError(err) {
+    toast(err);
+  },
+});
+
 const heroEl = $('menu-hero');
 if (heroEl) {
   heroEl.innerHTML = (['K', 'Q', 'R', 'B', 'N', 'P'] as const)
@@ -739,3 +902,21 @@ bindBoardControls();
 bindGlobalEvents();
 setInterval(aiStep, 100);
 tick();
+
+// Auto-connect to multiplayer server silently in the background (and handle ?room=CODE invite links)
+void connectOnline().then((ok) => {
+  if (!ok) {
+    updateConnChip('offline');
+    return;
+  }
+  const params = new URLSearchParams(window.location.search);
+  const joinCode = (params.get('room') || params.get('join') || '').trim().toUpperCase();
+  if (joinCode.length >= 4) {
+    sendJoinRoom(joinCode);
+    try {
+      window.history.replaceState(null, document.title, window.location.pathname);
+    } catch {
+      // ignore
+    }
+  }
+});

@@ -58,7 +58,7 @@ export const app: AppState = {
   CD: 1000,
   P: { w: 'Player 1', b: 'Player 2' },
   player2Name: 'Player 2',
-  MODE: { ai: null, lv: 'medium', ranked: false, gameMode: 'classic' },
+  MODE: { ai: null, lv: 'medium', ranked: false, gameMode: 'classic', online: false, myColor: null, roomCode: null, oppOnline: true, rematchOffered: false },
   SET: { vs: 1, lv: 'medium', me: 'w', ranked: false, gameMode: 'classic' },
   OPT: { ...DEFAULT_OPT },
   PROF: { ...DEFAULT_PROFILE, recent: [] },
@@ -145,5 +145,6 @@ export function cardElFor(color: Color): HTMLElement | null {
 }
 
 export function canInteractSide(color: Color): boolean {
+  if (app.MODE.online) return app.MODE.myColor === color;
   return !app.MODE.ai || color !== app.MODE.ai;
 }

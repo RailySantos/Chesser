@@ -813,8 +813,8 @@ body.mode-supreme .match-bar{border-color:#c98a38}
 }
 
 /* Right Column Panels */
-.stats-box,.hist-box{padding:12px 13px;border-radius:var(--radius-md)}
-.stats-box h3,.hist-box h3{margin:0 0 8px;font-size:.82rem;text-transform:uppercase;letter-spacing:.1em;color:var(--gold)}
+.stats-box,.hist-box,.chat-box{padding:12px 13px;border-radius:var(--radius-md)}
+.stats-box h3,.hist-box h3,.chat-box h3{margin:0 0 8px;font-size:.82rem;text-transform:uppercase;letter-spacing:.1em;color:var(--gold)}
 .stat-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px}
 .stat-cell{background:var(--panel-3);border:1.5px solid #754d2b;border-radius:11px;padding:7px 8px;text-align:center;box-shadow:inset 0 2px 3px #0005}
 .stat-cell small{display:block;font-size:.7rem;color:var(--mu)}

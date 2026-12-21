@@ -1,5 +1,5 @@
 import { evaluateAtmosphere, getAtmosphereInfo } from '../shared/atmosphere';
-import { freshCombos, recordComboMove } from '../shared/combo';
+import { freshCombos, getComboInfo, recordComboMove } from '../shared/combo';
 import { fresh, freezeDurationForCd, legal, sqn, tryMove } from '../shared/engine';
 import {
   captureReplayFrame,
@@ -12,7 +12,9 @@ import { aiPick } from './ai';
 import { calcMaterial } from './analysis';
 import { AU, playComboSfx, sfx } from './audio';
 import { recordMatchMissions } from './missions';
-import { closePromoPicker, openPromoPicker, showMatchSummary, updateMenuProfilePill } from './modals';
+import { closePromoPicker, openPromoPicker, showMatchSummary, showOnlineMatchSummary, updateMenuProfilePill } from './modals';
+import { sendOnlineMove, type OverMsg, type StateMsg } from './net';
+import { resetMatchChat } from './online-ui';
 import { MAX_PREMOVES, projectQueue } from './premove';
 import { fxMove, render, showComboCallout } from './render';
 import { app, $, canInteractSide, cardElFor, say } from './state';
@@ -73,6 +75,14 @@ export function execMove(
 ): boolean {
   const S = app.S;
   if (!S || S.status !== 'play') return false;
+  if (app.MODE.online) {
+    if (app.MODE.myColor !== c) return false;
+    S.sel[c] = null;
+    const sent = sendOnlineMove(from, to, promo);
+    if (sent && wasPremove) sfx('premoveExec', app.OPT.uiSfx);
+    render();
+    return sent;
+  }
   const hadFreeze = !!S.supreme?.freeze;
   const c0: Record<Color, boolean> = { ...S.check };
   const now = performance.now();
@@ -204,7 +214,7 @@ export function attemptMove(c: Color, from: number, to: number): boolean {
 export function aiStep(): void {
   const S = app.S;
   const m = $('m');
-  if (!S || S.status !== 'play' || !app.MODE.ai || (m && !m.hidden)) return;
+  if (!S || S.status !== 'play' || app.MODE.online || !app.MODE.ai || (m && !m.hidden)) return;
   const c = app.MODE.ai;
   const now = performance.now();
   if (S.supreme?.freeze && S.supreme.freeze.frozen === c && now < S.supreme.freeze.until) {
@@ -245,7 +255,16 @@ export function startMatch(): void {
     lv: app.SET.lv,
     ranked: false,
     gameMode: app.SET.gameMode,
+    online: false,
+    myColor: null,
+    roomCode: null,
+    oppAvatar: null,
+    oppRating: null,
+    oppOnline: true,
+    rematchOffered: false,
   };
+  const chatBox = $('online-chat-box');
+  if (chatBox) chatBox.hidden = true;
 
   const p1 = app.PROF.name || 'Player 1';
   const p2 = app.player2Name || 'Player 2';
@@ -372,6 +391,201 @@ export function finishLocalGame(): void {
       showMatchSummary(dur);
     },
     app.OPT.anim === 'off' ? 50 : 1000
+  );
+}
+
+export function applyOnlineState(msg: StateMsg): void {
+  const now = performance.now();
+  const isNewMatch =
+    !app.MODE.online ||
+    app.MODE.roomCode !== msg.room ||
+    !app.S ||
+    msg.hist.length < app.S.hist.length;
+
+  const myColor: Color = msg.you || 'w';
+  const oppColor: Color = myColor === 'w' ? 'b' : 'w';
+  const oppInfo = msg.players[oppColor];
+  const prevCheck: Record<Color, boolean> = app.S ? { ...app.S.check } : { w: false, b: false };
+  const prevFreeze = !!app.S?.supreme?.freeze;
+  const prevRepAt = app.S?.supreme?.lastReprieve?.at ?? 0;
+  const prevComboCnt = msg.last ? app.COMBO[msg.last.c].count : 0;
+
+  if (isNewMatch) {
+    app.AN = {};
+    app.RD = { w: 1, b: 1 };
+    app.Q = { w: [], b: [] };
+    app.AI.t = 0;
+    app.MATCH_MIN_DIFF = 0;
+    app.COMBO = freshCombos();
+    app.ATMO = msg.atmo || 'calm';
+    closePromoPicker();
+    resetMatchChat();
+    const cfx = $('combo-fx');
+    if (cfx) cfx.innerHTML = '';
+    sfx('start', app.OPT.uiSfx);
+  }
+
+  app.MODE = {
+    ai: null,
+    lv: app.SET.lv,
+    ranked: msg.ranked,
+    gameMode: msg.mode || 'classic',
+    online: true,
+    myColor,
+    roomCode: msg.room,
+    oppAvatar: oppInfo?.avatar ?? null,
+    oppRating: oppInfo?.rating ?? null,
+    oppOnline: oppInfo?.online ?? true,
+    rematchOffered: isNewMatch ? false : app.MODE.rematchOffered,
+  };
+
+  app.P.w = msg.players.w?.name || 'White';
+  app.P.b = msg.players.b?.name || 'Black';
+  if (isNewMatch) app.FLIP = myColor === 'b';
+
+  const rec: Record<number, number> = {};
+  for (const k of Object.keys(msg.recIn)) {
+    const sq = Number(k);
+    if (msg.recIn[sq] > 0) rec[sq] = now + msg.recIn[sq];
+  }
+
+  const nextS = fresh(now - msg.elapsed, msg.cd, msg.mode || 'classic');
+  nextS.b = msg.b.slice();
+  nextS.rights = { ...msg.rights };
+  nextS.ep = msg.ep;
+  nextS.ready = {
+    w: now + Math.max(0, msg.readyIn.w),
+    b: now + Math.max(0, msg.readyIn.b),
+  };
+  nextS.rec = rec;
+  nextS.cap = { w: msg.cap.w.slice(), b: msg.cap.b.slice() };
+  nextS.hist = msg.hist.slice();
+  nextS.status = msg.status === 'over' ? 'over' : 'play';
+  nextS.winner = msg.winner;
+  nextS.why = msg.why;
+  nextS.check = { ...msg.check };
+  nextS.checks = { ...msg.checks };
+  nextS.sel = app.S && !isNewMatch ? { ...app.S.sel } : { w: null, b: null };
+  nextS.selAt = app.S && !isNewMatch ? { ...app.S.selAt } : { w: 0, b: 0 };
+  nextS.last = msg.last ? [msg.last.from, msg.last.to] : [];
+
+  if (nextS.mode === 'supreme' && nextS.supreme) {
+    nextS.supreme.freeze = msg.supremeFreeze
+      ? {
+          frozen: msg.supremeFreeze.frozen,
+          attacker: msg.supremeFreeze.attacker,
+          until: now + msg.supremeFreeze.leftMs,
+          durMs: msg.supremeFreeze.durMs,
+          capsAtStart: 0,
+          kingSq: msg.supremeFreeze.kingSq,
+        }
+      : null;
+    nextS.supreme.lastReprieve = msg.lastReprieve
+      ? { ...msg.lastReprieve, at: msg.lastReprieve.at !== prevRepAt ? now : app.S?.supreme?.lastReprieve?.at || now }
+      : null;
+  }
+
+  app.S = nextS;
+  if (msg.atmo && msg.atmo !== app.ATMO) {
+    app.ATMO = msg.atmo;
+    const info = getAtmosphereInfo(msg.atmo);
+    say(`${info.ico} Atmosphere shifted to ${info.label.toUpperCase()}!`);
+  }
+  document.body.dataset.atmo = app.ATMO;
+  document.body.classList.toggle('mode-supreme', nextS.mode === 'supreme');
+
+  if (msg.combos) {
+    app.COMBO.w.count = msg.combos.w.count;
+    app.COMBO.w.best = msg.combos.w.best;
+    app.COMBO.b.count = msg.combos.b.count;
+    app.COMBO.b.best = msg.combos.b.best;
+    if (msg.last && msg.combos[msg.last.c].count >= 2 && msg.combos[msg.last.c].count > prevComboCnt) {
+      const ci = getComboInfo(msg.combos[msg.last.c].count);
+      if (ci) {
+        showComboCallout(msg.last.c, ci);
+        setTimeout(() => playComboSfx(ci.count, app.OPT.uiSfx), 90);
+      }
+    }
+  }
+
+  const menu = $('menu');
+  const game = $('game');
+  const m = $('m');
+  const chatBox = $('online-chat-box');
+  if (menu) menu.hidden = true;
+  if (game) game.hidden = false;
+  if (isNewMatch && m) m.hidden = true;
+  if (chatBox) chatBox.hidden = false;
+
+  if (msg.last) {
+    fxMove(msg.last.c, msg.last.from, msg.last.to, prevCheck, false);
+  }
+  if (!prevFreeze && nextS.supreme?.freeze) {
+    sfx('freeze', app.OPT.uiSfx);
+    say(`❄ CHECKMATE FREEZE! ${app.P[nextS.supreme.freeze.attacker]} captures!`);
+  }
+  if (msg.lastReprieve && msg.lastReprieve.at !== prevRepAt) {
+    sfx('reprieve', app.OPT.uiSfx);
+    say(`✨ Royal Reprieve! King escaped to ${sqn(msg.lastReprieve.to).toUpperCase()}!`);
+  }
+
+  render();
+}
+
+export function handleOnlineOver(msg: OverMsg): void {
+  const S = app.S;
+  const mySide: Color = app.MODE.myColor || 'w';
+  const oppSide: Color = mySide === 'w' ? 'b' : 'w';
+  const res: 'W' | 'L' | 'D' = !msg.winner ? 'D' : msg.winner === mySide ? 'W' : 'L';
+
+  app.Q = { w: [], b: [] };
+  closePromoPicker();
+
+  const myRating = msg.ratings[mySide];
+  if (myRating && myRating.after > 0) {
+    app.PROF.rating = myRating.after;
+    app.PROF.provisional = myRating.provisional;
+    app.PROF.peak = Math.max(app.PROF.peak || 0, myRating.after);
+  }
+
+  app.PROF.games++;
+  app.PROF.captures += msg.stats.captures[mySide];
+  app.PROF.durMs += msg.stats.durMs;
+  if (res === 'W') {
+    app.PROF.wins++;
+    app.PROF.streak = (app.PROF.streak || 0) + 1;
+    app.PROF.bestStreak = Math.max(app.PROF.bestStreak || 0, app.PROF.streak);
+    if (msg.why === 'mate') app.PROF.mates = (app.PROF.mates || 0) + 1;
+  } else if (res === 'L') {
+    app.PROF.losses++;
+    app.PROF.streak = 0;
+  } else {
+    app.PROF.draws++;
+    app.PROF.streak = 0;
+  }
+
+  const endMat = S ? calcMaterial(S) : { w: 0, b: 0, diff: 0 };
+  const endDiff = mySide === 'w' ? endMat.diff : -endMat.diff;
+  recordMatchMissions({
+    won: res === 'W',
+    isSupreme: app.MODE.gameMode === 'supreme',
+    captures: msg.stats.captures[mySide],
+    checks: S?.checks[mySide] || 0,
+    piecesLost: msg.stats.captures[oppSide],
+    minMatDiff: app.MATCH_MIN_DIFF,
+    endMatDiff: endDiff,
+    freezesTriggered: 0,
+  });
+
+  saveStorage();
+  updateMenuProfilePill();
+
+  setTimeout(
+    () => {
+      sfx(res === 'L' ? 'loss' : 'end', app.OPT.uiSfx);
+      showOnlineMatchSummary(msg);
+    },
+    app.OPT.anim === 'off' ? 50 : 650
   );
 }
 

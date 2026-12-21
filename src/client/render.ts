@@ -263,22 +263,30 @@ export function renderPlayerCard(
 
   const left = S.b.filter((x) => x && x[0] === c).length;
   const adv = c === 'w' ? mat.diff : -mat.diff;
-  const isHumanMain = (!app.MODE.ai && c === 'w') || (!!app.MODE.ai && app.MODE.ai !== c);
+  const isHumanMain = app.MODE.online
+    ? app.MODE.myColor === c
+    : (!app.MODE.ai && c === 'w') || (!!app.MODE.ai && app.MODE.ai !== c);
   const aiAvMap = { easy: 'pawn_hero', medium: 'knight_ace', hard: 'cagnus' } as const;
   const avId = isHumanMain
     ? app.PROF.avatar
-    : app.MODE.ai === c
-      ? aiAvMap[app.MODE.lv]
-      : 'queen_blaze';
+    : app.MODE.online && app.MODE.oppAvatar
+      ? app.MODE.oppAvatar
+      : app.MODE.ai === c
+        ? aiAvMap[app.MODE.lv]
+        : 'queen_blaze';
   const charTitle = isHumanMain
     ? getAvatarDef(avId).title
-    : app.MODE.ai === c
-      ? getAvatarDef(avId).name
-      : 'Local Rival';
-  const ratingBadge =
-    isHumanMain && app.PROF.rating
-      ? `${renderRankPillHtml(app.PROF.rating, true)} <span>★ ${app.PROF.rating}</span>`
-      : '';
+    : app.MODE.online
+      ? app.MODE.oppOnline === false
+        ? 'Disconnected...'
+        : 'Online Rival'
+      : app.MODE.ai === c
+        ? getAvatarDef(avId).name
+        : 'Local Rival';
+  const cardRating = isHumanMain ? app.PROF.rating : app.MODE.online ? app.MODE.oppRating : null;
+  const ratingBadge = cardRating
+    ? `${renderRankPillHtml(cardRating, true)} <span>★ ${cardRating}</span>`
+    : '';
   const queue = app.Q[c];
   const preText = queue.length
     ? `Queued (${queue.length}): ${sqnFrom(queue[0].from)}→${sqnFrom(queue[0].to)}${queue.length > 1 ? '…' : ''}`
@@ -617,7 +625,11 @@ export function render(): void {
 
   const modeBadge = $('mode-badge');
   if (modeBadge) {
-    const base = app.MODE.ai ? `AI (${app.MODE.lv})` : 'Local 2P';
+    const base = app.MODE.online
+      ? `ONLINE · ${app.MODE.ranked ? 'RANKED' : 'CASUAL'}`
+      : app.MODE.ai
+        ? `AI (${app.MODE.lv})`
+        : 'Local 2P';
     modeBadge.textContent = S.mode === 'supreme' ? `★ SUPREME · ${base}` : base;
     modeBadge.classList.toggle('supreme-badge', S.mode === 'supreme');
   }

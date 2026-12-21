@@ -7,6 +7,7 @@ import type {
 import { sfx } from './audio';
 import { avSvg, getAvatarDef } from './data';
 import { modal } from './modals';
+import { ensureServerIdentity, getAuthBody, getAuthHeaders, getAuthQuery } from './net';
 import { app, $, escHtml, fmtTime, toast } from './state';
 import { saveStorage } from './storage';
 
@@ -42,7 +43,7 @@ export async function refreshFriendsBody(): Promise<void> {
   const bodyEl = $('fr-body');
   if (!bodyEl) return;
 
-  const hasAccount = await ensureGuestAccount();
+  const hasAccount = (await ensureServerIdentity()).ok;
   if (!hasAccount) {
     bodyEl.innerHTML = `<div class="lb-empty">
       <b>Friends connects when online play is enabled.</b><br>
@@ -53,12 +54,15 @@ export async function refreshFriendsBody(): Promise<void> {
   }
 
   try {
-    const url = `/api/friends?id=${encodeURIComponent(app.PROF.id!)}&secret=${encodeURIComponent(app.PROF.secret!)}`;
-    const resp = await fetch(url, { headers: { accept: 'application/json' } });
+    const q = getAuthQuery();
+    const url = `/api/friends${q ? '?' + q : ''}`;
+    const resp = await fetch(url, { headers: { accept: 'application/json', ...getAuthHeaders() } });
     if (!resp.ok) throw new Error('offline');
     friendsData = (await resp.json()) as FriendsListResponse;
     onlineAvailable = true;
     lastError = '';
+    const myIdEl = $('fr-my-id');
+    if (myIdEl && app.PROF.id) myIdEl.innerHTML = `Your Player ID: <b>${escHtml(app.PROF.id)}</b>`;
   } catch {
     onlineAvailable = false;
     bodyEl.innerHTML = `<div class="lb-empty">
@@ -107,8 +111,10 @@ function renderFriendsBodyContent(bodyEl: HTMLElement): void {
             <small><span class="fr-dot ${st.cls}"></span>${st.label} · ${renderRankPillHtml(f.rating, true)} ★ ${f.rating}${f.provisional ? '?' : ''}</small>
           </div>
           <div class="fr-acts">
+            <button type="button" class="pri sm" data-fr-chal="${escHtml(f.id)}" title="Challenge to Online Match">Play</button>
+            <button type="button" class="ghost-btn sm" data-fr-dm="${escHtml(f.id)}" data-fr-name="${escHtml(f.name)}" title="Direct Message">DM</button>
             <button type="button" class="ghost-btn sm" data-fr-view="${escHtml(f.id)}">Profile</button>
-            <button type="button" class="danger sm" data-fr-rm="${escHtml(f.id)}">Remove</button>
+            <button type="button" class="danger sm" data-fr-rm="${escHtml(f.id)}" title="Remove Friend">×</button>
           </div>
         </div>`;
       })
@@ -190,7 +196,7 @@ export async function sendFriendRequest(): Promise<void> {
     }
     return;
   }
-  const hasAccount = await ensureGuestAccount();
+  const hasAccount = (await ensureServerIdentity()).ok;
   if (!hasAccount || !onlineAvailable) {
     if (errEl) {
       errEl.textContent = 'Online server is not connected yet.';
@@ -201,8 +207,8 @@ export async function sendFriendRequest(): Promise<void> {
   try {
     const resp = await fetch('/api/friends/request', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: app.PROF.id, secret: app.PROF.secret, target }),
+      headers: { 'content-type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({ ...getAuthBody(), target }),
     });
     const data = (await resp.json()) as { ok?: boolean; accepted?: boolean; name?: string; error?: string };
     if (!resp.ok) {
@@ -230,8 +236,8 @@ export async function respondFriendRequest(targetId: string, accept: boolean): P
   try {
     const resp = await fetch('/api/friends/respond', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: app.PROF.id, secret: app.PROF.secret, targetId, accept }),
+      headers: { 'content-type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({ ...getAuthBody(), targetId, accept }),
     });
     if (!resp.ok) throw new Error('failed');
     sfx(accept ? 'confirm' : 'ui', app.OPT.uiSfx);
@@ -246,8 +252,8 @@ export async function removeFriend(targetId: string): Promise<void> {
   try {
     const resp = await fetch('/api/friends/remove', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: app.PROF.id, secret: app.PROF.secret, targetId }),
+      headers: { 'content-type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({ ...getAuthBody(), targetId }),
     });
     if (!resp.ok) throw new Error('failed');
     sfx('ui', app.OPT.uiSfx);
