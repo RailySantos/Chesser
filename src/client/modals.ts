@@ -9,6 +9,7 @@ import { calcMaterial } from './analysis';
 import { AU, sfx } from './audio';
 import { AVATARS, avSvg, getAchievements, getAvatarDef, pc } from './data';
 import { app, $, escHtml, fmtTime, toast } from './state';
+import { renderTutorialHtml, setTutorialStep } from './tutorial';
 import type { AvatarCategory } from './types';
 
 export function modal(html: string): void {
@@ -248,17 +249,9 @@ export function openSettings(testRes?: string): void {
     <div class="row" style="margin-top:12px"><button class="pri" data-a="close">Done</button></div>`);
 }
 
-export function openHow(): void {
-  modal(`<h2>How to Play CHESSER</h2>
-    <ol>
-      <li><b>No turns!</b> Both players can move at any time on the same board.</li>
-      <li><b>1-Second Cooldown:</b> Every move starts your side's independent cooldown. Your opponent's cooldown never affects you.</li>
-      <li><b>1.5-Second Capture Recovery:</b> A piece that captures an enemy piece shows a circular blue recovery ring for 1.5s before <i>that specific piece</i> can move again. Your other pieces stay free to move!</li>
-      <li><b>Smooth Controls &amp; Premoves:</b> Click-to-move or drag-and-drop seamlessly. Dragging or clicking a legal destination while on cooldown or recovering queues a <b>premove</b> (blue dashed arrow) that fires automatically the instant you are ready!</li>
-      <li><b>Right-click or press Esc</b> to cancel a selection or queued premove.</li>
-      <li><b>Win by Checkmate:</b> Standard chess rules apply (castling, en passant, promotion, check).</li>
-    </ol>
-    <div class="row" style="margin-top:14px"><button class="pri" data-a="close">Got It!</button></div>`);
+export function openHow(stepIdx?: number): void {
+  if (typeof stepIdx === 'number') setTutorialStep(stepIdx);
+  modal(renderTutorialHtml());
 }
 
 export function showMatchSummary(dur: number): void {

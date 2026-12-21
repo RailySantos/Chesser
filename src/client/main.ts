@@ -28,6 +28,7 @@ import {
 import { render } from './render';
 import { app, $, applyVisualPrefs, cardElFor, fmtTime, toast } from './state';
 import { loadStorage, saveStorage } from './storage';
+import { getTutorialStep, runCooldownDemo } from './tutorial';
 import type { AnimMode, BoardTheme, Difficulty, PieceTheme, ThreatMode } from './types';
 
 function tick(): void {
@@ -150,6 +151,24 @@ function bindGlobalEvents(): void {
       app.PENDING_PROMO = null;
       if (m) m.hidden = true;
       execMove(c, from, to, promo, false);
+      return;
+    }
+
+    if (t.dataset.tutStep !== undefined) {
+      sfx('tab', app.OPT.uiSfx);
+      openHow(Number(t.dataset.tutStep));
+      return;
+    }
+
+    if (t.dataset.tutNav === 'prev' || t.dataset.tutNav === 'next') {
+      sfx('tab', app.OPT.uiSfx);
+      openHow(getTutorialStep() + (t.dataset.tutNav === 'next' ? 1 : -1));
+      return;
+    }
+
+    if (t.dataset.tutDemo === 'cd') {
+      sfx('move', app.OPT.uiSfx);
+      runCooldownDemo();
       return;
     }
 
