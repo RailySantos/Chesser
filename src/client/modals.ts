@@ -181,7 +181,15 @@ export function openSettings(testRes?: string): void {
     label: string
   ): string =>
     `<button data-opt="${k}:${v}" class="${String(app.OPT[k]) === String(v) ? 'on' : ''}">${label}</button>`;
-  const soundPreviews = ['move', 'cap', 'check', 'promo', 'defend', 'premoveQueue', 'recEnd'];
+  const soundPreviews: ReadonlyArray<readonly [string, string]> = [
+    ['move', 'Move'],
+    ['cap', 'Capture'],
+    ['check', 'Check'],
+    ['promo', 'Promote'],
+    ['defend', 'Defend'],
+    ['premoveQueue', 'Premove'],
+    ['recEnd', 'Recovered'],
+  ];
 
   modal(`<h2>Settings</h2>
     <h3>Move Cooldown (Local / AI)</h3>
@@ -200,7 +208,7 @@ export function openSettings(testRes?: string): void {
       <button data-mute="1" class="${AU.mute ? 'on' : ''}">${AU.mute ? 'Muted' : 'Mute All'}</button>
       ${ob('uiSfx', true, 'UI Sounds: On')}${ob('uiSfx', false, 'UI Sounds: Off')}
     </div>
-    <div class="row">${soundPreviews.map((k) => `<button class="ghost-btn sm" data-snd="${k}">${k}</button>`).join('')}</div>
+    <div class="row">${soundPreviews.map(([k, label]) => `<button class="ghost-btn sm" data-snd="${k}">${label}</button>`).join('')}</div>
     <small>Master Volume</small><input type="range" id="vm" min="0" max="100" value="${Math.round(AU.m * 100)}">
     <small>Effects Volume</small><input type="range" id="vs" min="0" max="100" value="${Math.round(AU.s * 100)}">
     <h3>Local 2P Opponent Name</h3>

@@ -19,32 +19,112 @@
 <g id="K"><use href="#B"/><path d="M24 82C20 60 32 42 50 42C68 42 80 60 76 82Z"/><rect x="30" y="28" width="40" height="20" rx="5"/><rect class="t" x="44" y="2" width="12" height="28" rx="3"/><rect class="t" x="35" y="11" width="30" height="10" rx="3"/><rect class="t" x="29" y="62" width="42" height="9" rx="4"/></g>
 </defs></svg>
 
+<!-- Soft Cartoon-Wood Decorative Background -->
+<div class="bg-decor" aria-hidden="true">
+  <div class="bg-checker"></div>
+  <div class="bg-rays"></div>
+  <div class="bg-vignette"></div>
+  <svg class="bg-piece bp-1" viewBox="0 0 100 100"><use href="#N"/></svg>
+  <svg class="bg-piece bp-2" viewBox="0 0 100 100"><use href="#Q"/></svg>
+  <svg class="bg-piece bp-3" viewBox="0 0 100 100"><use href="#R"/></svg>
+  <svg class="bg-piece bp-4" viewBox="0 0 100 100"><use href="#K"/></svg>
+  <svg class="bg-piece bp-5" viewBox="0 0 100 100"><use href="#B2"/></svg>
+  <svg class="bg-piece bp-6" viewBox="0 0 100 100"><use href="#P"/></svg>
+  <svg class="bg-spark bs-1" viewBox="0 0 40 40"><path d="M20 2l4.2 13.8L38 20l-13.8 4.2L20 38l-4.2-13.8L2 20l13.8-4.2z"/></svg>
+  <svg class="bg-spark bs-2" viewBox="0 0 40 40"><path d="M20 2l4.2 13.8L38 20l-13.8 4.2L20 38l-4.2-13.8L2 20l13.8-4.2z"/></svg>
+  <svg class="bg-spark bs-3" viewBox="0 0 40 40"><path d="M20 4l3.5 12.5L36 20l-12.5 3.5L20 36l-3.5-12.5L4 20l12.5-3.5z"/></svg>
+</div>
+
 <!-- MAIN MENU -->
 <main id="menu">
-  <div class="menu-top-bar">
-    <div></div>
+  <header class="menu-top-bar">
+    <div class="status-chip">
+      <span class="chip-dot"></span>
+      <span>LOCAL &amp; AI READY</span>
+    </div>
     <button class="profile-pill clickable" data-a="profile" id="menu-profile-pill" aria-label="Open Player Profile"></button>
-  </div>
+  </header>
+
   <div class="brand-block">
-    <h1 class="logo">CHESSER</h1>
+    <div class="logo-wrap">
+      <h1 class="logo">CHESSER</h1>
+    </div>
     <div class="sub">REAL-TIME BATTLE CHESS</div>
     <p class="tag">Two players. One board. Independent cooldowns. No waiting.</p>
     <div class="hero" id="menu-hero"></div>
   </div>
-  <section class="panel menu-card">
+
+  <section class="panel menu-card" aria-label="Main Menu Navigation">
+    <div class="menu-section-label">Start Playing</div>
     <div class="menu-primary">
-      <button class="pri play-big" data-a="setup">PLAY CHESSER</button>
-      <button data-a="quick-local">Local Multiplayer</button>
-      <button data-a="quick-ai">Play Against AI</button>
+      <button class="pri play-big" data-a="setup">
+        <svg class="btn-ico btn-ico-lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.52.85l11.5-7.5a1 1 0 0 0 0-1.7l-11.5-7.5A1 1 0 0 0 7 4.5z" fill="currentColor"/></svg>
+        <span>PLAY CHESSER</span>
+      </button>
+
+      <button class="mode-btn" data-a="quick-local">
+        <span class="mode-ico-wrap">
+          <svg class="btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zm7.5 0a2.8 2.8 0 1 0 0-5.6 2.8 2.8 0 0 0 0 5.6zM3.5 19.2c0-2.7 2.5-4.7 5.5-4.7s5.5 2 5.5 4.7v.8h-11v-.8zm12.2.8v-.8c0-1.5-.6-2.8-1.5-3.8a4.7 4.7 0 0 1 2.3-.6c2.5 0 4.5 1.7 4.5 4.1v1.1h-5.3z" fill="currentColor"/></svg>
+        </span>
+        <span class="mode-txt">
+          <strong>Local Multiplayer</strong>
+          <small>2 players, 1 screen</small>
+        </span>
+      </button>
+
+      <button class="mode-btn" data-a="quick-ai">
+        <span class="mode-ico-wrap">
+          <svg class="btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a1 1 0 0 1 1 1v1.5h3A3.5 3.5 0 0 1 19.5 8v2.5h1a1.5 1.5 0 0 1 0 3h-1V16a3.5 3.5 0 0 1-3.5 3.5h-8A3.5 3.5 0 0 1 4.5 16v-2.5h-1a1.5 1.5 0 0 1 0-3h1V8A3.5 3.5 0 0 1 8 4.5h3V3a1 1 0 0 1 1-1zm-3 8.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm6 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm-5.5 5a.8.8 0 0 0 0 1.6h5a.8.8 0 0 0 0-1.6h-5z" fill="currentColor"/></svg>
+        </span>
+        <span class="mode-txt">
+          <strong>Play Against AI</strong>
+          <small>Easy, Medium &amp; Hard</small>
+        </span>
+      </button>
     </div>
+
+    <div class="menu-divider"></div>
+    <div class="menu-section-label">Player &amp; Hub</div>
+
     <div class="menu-secondary">
-      <button class="ghost-btn" data-a="profile"><span class="ico">⚡</span>Profile</button>
-      <button class="ghost-btn" data-a="stats"><span class="ico">📊</span>Statistics</button>
-      <button class="ghost-btn" data-a="leaderboard"><span class="ico">🏆</span>Leaderboard</button>
-      <button class="ghost-btn" data-a="set"><span class="ico">⚙️</span>Settings</button>
+      <button class="nav-tile ghost-btn" data-a="profile">
+        <svg class="btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zm0 2.2c-4.3 0-7.8 2.4-7.8 5.6V21h15.6v-1.2c0-3.2-3.5-5.6-7.8-5.6z" fill="currentColor"/></svg>
+        <span>Profile</span>
+      </button>
+
+      <button class="nav-tile ghost-btn" data-a="stats">
+        <svg class="btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 8.5 11.9 1 1 0 1 0-1.9-.65A7 7 0 1 1 12 5a6.9 6.9 0 0 1 4.95 2.05L14.5 9.5H21V3l-2.63 2.63A8.95 8.95 0 0 0 12 3zm-1 5v5.2l4.2 2.5 1-1.7-3.2-1.9V8h-2z" fill="currentColor"/></svg>
+        <span>History</span>
+      </button>
+
+      <button class="nav-tile ghost-btn" data-a="leaderboard">
+        <svg class="btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v2h3v3.5A4.5 4.5 0 0 1 16.5 13h-.6a5.5 5.5 0 0 1-2.9 2.7V18h3v3H8v-3h3v-2.3A5.5 5.5 0 0 1 8.1 13h-.6A4.5 4.5 0 0 1 3 8.5V5h3V3zm0 4H5v1.5A2.5 2.5 0 0 0 7.2 11V7H6zm12 0v4a2.5 2.5 0 0 0 2.2-2.5V7H18z" fill="currentColor"/></svg>
+        <span>Ranks</span>
+      </button>
+
+      <button class="nav-tile ghost-btn" data-a="stats">
+        <svg class="btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 16.5 6.6 19.4l1-6.1-4.4-4.3 6.1-.9L12 2.5z" fill="currentColor"/></svg>
+        <span>Badges</span>
+      </button>
+
+      <button class="nav-tile ghost-btn nav-soon" type="button" disabled title="Friends system coming in a future update">
+        <span class="soon-pill">Soon</span>
+        <svg class="btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 11.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zm7.5 1a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM2 19.5c0-2.8 2.9-5 6.5-5s6.5 2.2 6.5 5V21H2v-1.5zm14.2 1.5v-1.2c0-1.6-.6-3-1.6-4.1.5-.1 1-.2 1.6-.2 3.1 0 5.8 1.8 5.8 4.2V21h-5.8z" fill="currentColor"/></svg>
+        <span>Friends</span>
+      </button>
+
+      <button class="nav-tile ghost-btn" data-a="set">
+        <svg class="btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.4 13a7.9 7.9 0 0 0 .1-1 7.9 7.9 0 0 0-.1-1l2.1-1.6a.5.5 0 0 0 .1-.6l-2-3.5a.5.5 0 0 0-.6-.2l-2.5 1a7.4 7.4 0 0 0-1.7-1L14.4 2.4a.5.5 0 0 0-.5-.4h-4a.5.5 0 0 0-.5.4L9 5.1a7.4 7.4 0 0 0-1.7 1l-2.5-1a.5.5 0 0 0-.6.2l-2 3.5a.5.5 0 0 0 .1.6L4.6 11a7.9 7.9 0 0 0-.1 1 7.9 7.9 0 0 0 .1 1l-2.1 1.6a.5.5 0 0 0-.1.6l2 3.5a.5.5 0 0 0 .6.2l2.5-1a7.4 7.4 0 0 0 1.7 1l.4 2.7a.5.5 0 0 0 .5.4h4a.5.5 0 0 0 .5-.4l.4-2.7a7.4 7.4 0 0 0 1.7-1l2.5 1a.5.5 0 0 0 .6-.2l2-3.5a.5.5 0 0 0-.1-.6L19.4 13zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" fill="currentColor"/></svg>
+        <span>Settings</span>
+      </button>
     </div>
-    <button class="ghost-btn sm" data-a="how">How to Play &amp; Rules</button>
+
+    <button class="ghost-btn how-btn" data-a="how">
+      <svg class="btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm.2 15.3a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5zm1.9-5.9c-.8.5-1 .8-1 1.6v.4h-2v-.6c0-1.4.6-2.2 1.6-2.8.8-.5 1.2-.9 1.2-1.6 0-.9-.7-1.5-1.8-1.5s-1.8.6-2 1.6l-2-.3C8.5 6.3 10.1 5 12.2 5c2.4 0 4 1.4 4 3.4 0 1.5-.8 2.3-2.1 3z" fill="currentColor"/></svg>
+      <span>How to Play &amp; Rules</span>
+    </button>
   </section>
+
   <p class="by">Created by Colam</p>
 </main>
 
@@ -80,10 +160,22 @@
         <ol id="hist"></ol>
       </section>
       <div class="game-actions">
-        <button class="ghost-btn sm" data-a="flip">Flip Board</button>
-        <button class="danger sm" data-a="resign-ask">Resign</button>
-        <button class="ghost-btn sm" data-a="set">Settings</button>
-        <button class="ghost-btn sm" data-a="menu-ask">Main Menu</button>
+        <button class="ghost-btn sm act-btn" data-a="flip">
+          <svg class="btn-ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h11l-3-3 1.4-1.4L21.8 8l-5.4 5.4L15 12l3-3H7V7zm10 10H6l3 3-1.4 1.4L2.2 16l5.4-5.4L9 12l-3 3h11v2z" fill="currentColor"/></svg>
+          <span>Flip Board</span>
+        </button>
+        <button class="danger sm act-btn" data-a="resign-ask">
+          <svg class="btn-ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h2v18H5V3zm3 1h9.5l-2 4.5 2 4.5H8V4z" fill="currentColor"/></svg>
+          <span>Resign</span>
+        </button>
+        <button class="ghost-btn sm act-btn" data-a="set">
+          <svg class="btn-ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.4 13a7.9 7.9 0 0 0 .1-1 7.9 7.9 0 0 0-.1-1l2.1-1.6a.5.5 0 0 0 .1-.6l-2-3.5a.5.5 0 0 0-.6-.2l-2.5 1a7.4 7.4 0 0 0-1.7-1L14.4 2.4a.5.5 0 0 0-.5-.4h-4a.5.5 0 0 0-.5.4L9 5.1a7.4 7.4 0 0 0-1.7 1l-2.5-1a.5.5 0 0 0-.6.2l-2 3.5a.5.5 0 0 0 .1.6L4.6 11a7.9 7.9 0 0 0-.1 1 7.9 7.9 0 0 0 .1 1l-2.1 1.6a.5.5 0 0 0-.1.6l2 3.5a.5.5 0 0 0 .6.2l2.5-1a7.4 7.4 0 0 0 1.7 1l.4 2.7a.5.5 0 0 0 .5.4h4a.5.5 0 0 0 .5-.4l.4-2.7a7.4 7.4 0 0 0 1.7-1l2.5 1a.5.5 0 0 0 .6-.2l2-3.5a.5.5 0 0 0-.1-.6L19.4 13zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" fill="currentColor"/></svg>
+          <span>Settings</span>
+        </button>
+        <button class="ghost-btn sm act-btn" data-a="menu-ask">
+          <svg class="btn-ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 7.5h-2.5V20h-5v-5.5h-3V20h-5v-9.5H3L12 3z" fill="currentColor"/></svg>
+          <span>Main Menu</span>
+        </button>
       </div>
     </aside>
   </div>
