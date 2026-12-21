@@ -8,6 +8,7 @@ import type {
   PromoPiece,
 } from '../shared/types';
 import type { MissionProgressData } from '../shared/missions';
+import type { MatchReplayRecord } from '../shared/replay';
 
 export type AnimMode = 'full' | 'subtle' | 'off';
 export type BoardTheme = 'oak' | 'walnut' | 'maple';
@@ -34,7 +35,10 @@ export interface LocalRecentMatch {
   caps: number;
   durMs: number;
   mode: string;
+  cdMs?: number;
+  eloDelta?: number | null;
   ts: number;
+  replay?: MatchReplayRecord;
 }
 
 export interface LocalProfile {

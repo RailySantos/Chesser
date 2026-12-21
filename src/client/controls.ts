@@ -1,7 +1,13 @@
 import { evaluateAtmosphere, getAtmosphereInfo } from '../shared/atmosphere';
 import { freshCombos, recordComboMove } from '../shared/combo';
 import { fresh, freezeDurationForCd, legal, sqn, tryMove } from '../shared/engine';
-import type { Color, PromoPiece } from '../shared/types';
+import {
+  captureReplayFrame,
+  createInitialReplayFrame,
+  type MatchReplayRecord,
+  type ReplayEventTag,
+} from '../shared/replay';
+import { NM, type Color, type PromoPiece } from '../shared/types';
 import { aiPick } from './ai';
 import { calcMaterial } from './analysis';
 import { AU, playComboSfx, sfx } from './audio';
@@ -104,12 +110,47 @@ export function execMove(
     showComboCallout(c, comboInfo);
     setTimeout(() => playComboSfx(comboInfo.count, app.OPT.uiSfx), 90);
   }
+  let evTag: ReplayEventTag | undefined;
+  let evText: string | undefined;
   if (!hadFreeze && S.supreme?.freeze) {
     const fz = S.supreme.freeze;
     app.Q[fz.frozen] = [];
     closePromoPicker();
     sfx('freeze', app.OPT.uiSfx);
     say(`❄ CHECKMATE FREEZE! ${app.P[fz.attacker]} gets ${(fz.durMs / 1000).toFixed(0)}s to capture!`);
+    evTag = 'freeze';
+    evText = `❄ ${(fz.durMs / 1000).toFixed(0)}s Checkmate Freeze — ${app.P[fz.attacker]} capture window!`;
+  } else if (comboInfo) {
+    evTag = 'combo';
+    evText = `🔥 ${comboInfo.label} (${comboInfo.count}×) by ${app.P[c]}!`;
+  } else if (lastEntry?.promo) {
+    evTag = 'promo';
+    evText = `♛ Promoted pawn to ${NM[lastEntry.promo]}!`;
+  } else if (S.check[c === 'w' ? 'b' : 'w']) {
+    evTag = 'check';
+    evText = `Check on ${c === 'w' ? 'Black' : 'White'} King!`;
+  }
+  if ((S.status as string) === 'over') {
+    evTag = 'end';
+    evText = S.winner ? `${app.P[S.winner]} wins (${S.why || 'over'})` : `Draw (${S.why || 'over'})`;
+  }
+  if (lastEntry) {
+    const mvLabel = `${c === 'w' ? 'W' : 'B'} ${NM[lastEntry.t]} ${lastEntry.from.toUpperCase()}→${lastEntry.to.toUpperCase()}${lastEntry.cap ? ' ×' + NM[lastEntry.cap] : ''}${lastEntry.promo ? ' =' + NM[lastEntry.promo] : ''}${lastEntry.castle ? ' (O-O' + (lastEntry.castle === 'Q' ? '-O' : '') + ')' : ''}`;
+    app.REPLAY_FRAMES.push(
+      captureReplayFrame(S, {
+        step: app.REPLAY_FRAMES.length,
+        now,
+        kind: 'move',
+        c,
+        from,
+        to,
+        label: mvLabel,
+        cap: lastEntry.cap,
+        atmo: app.ATMO,
+        eventTag: evTag,
+        eventText: evText,
+      })
+    );
   }
   S.sel[c] = null;
   render();
@@ -221,6 +262,7 @@ export function startMatch(): void {
 
   app.FLIP = app.MODE.ai === 'w';
   app.S = fresh(performance.now(), app.CD, app.SET.gameMode);
+  app.REPLAY_FRAMES = [createInitialReplayFrame(app.S)];
   document.body.classList.toggle('mode-supreme', app.SET.gameMode === 'supreme');
   if (app.SET.gameMode === 'supreme') {
     const fzSec = (freezeDurationForCd(app.CD) / 1000).toFixed(0);
@@ -269,7 +311,24 @@ export function finishLocalGame(): void {
     app.PROF.streak = 0;
   }
 
-  app.PROF.recent = [
+  const modeLabel = `${app.MODE.gameMode === 'supreme' ? 'Supreme · ' : 'Classic · '}${app.MODE.ai ? `AI (${app.MODE.lv})` : 'Local 2P'}`;
+  const replayRecord: MatchReplayRecord = {
+    id: `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    white: app.P.w,
+    black: app.P.b,
+    mySide,
+    mode: app.MODE.gameMode,
+    modeLabel,
+    cdMs: S.cd,
+    winner: S.winner,
+    why: S.why,
+    durMs: dur,
+    ts: Date.now(),
+    eloDelta: null,
+    frames: app.REPLAY_FRAMES.slice(),
+  };
+
+  const nextRecent = [
     {
       opp: app.P[oppSide],
       res,
@@ -277,11 +336,19 @@ export function finishLocalGame(): void {
       moves: S.hist.length,
       caps: S.cap[mySide].length,
       durMs: dur,
-      mode: `${app.MODE.gameMode === 'supreme' ? 'Supreme · ' : ''}${app.MODE.ai ? `AI (${app.MODE.lv})` : 'Local 2P'}`,
-      ts: Date.now(),
+      mode: modeLabel,
+      cdMs: S.cd,
+      eloDelta: null,
+      ts: replayRecord.ts,
+      replay: replayRecord,
     },
     ...(app.PROF.recent || []),
   ].slice(0, 30);
+  // Keep full replay frames on the 20 most recent matches to protect localStorage quota
+  for (let i = 20; i < nextRecent.length; i++) {
+    if (nextRecent[i].replay) delete nextRecent[i].replay;
+  }
+  app.PROF.recent = nextRecent;
 
   const endMat = calcMaterial(S);
   const endDiff = mySide === 'w' ? endMat.diff : -endMat.diff;

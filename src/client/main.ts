@@ -1,5 +1,6 @@
 import './styles.css';
 import { resolveSupremeFreezeEnd, runSelfTest, sqn } from '../shared/engine';
+import { captureReplayFrame } from '../shared/replay';
 import { isAvatarId, isPromoPiece, type Color, type GameMode } from '../shared/types';
 import { aiPick } from './ai';
 import { AU, sfx, type SfxName } from './audio';
@@ -44,6 +45,17 @@ import {
   syncServerDay,
   updateMissionBadge,
 } from './missions';
+import {
+  closeReplay,
+  isReplayOpen,
+  openReplayByIndex,
+  replayBackToHistory,
+  replayCycleSpeed,
+  replayGoTo,
+  replayStepBy,
+  replayToggleFlip,
+  replayTogglePlay,
+} from './replay';
 import { getTutorialStep, runCooldownDemo } from './tutorial';
 import type { AnimMode, BoardTheme, Difficulty, PieceTheme, ThreatMode } from './types';
 
@@ -70,6 +82,20 @@ function tick(): void {
         const outcome = resolveSupremeFreezeEnd(S, now);
         if (outcome === 'reprieve' && S.supreme.lastReprieve) {
           const lr = S.supreme.lastReprieve;
+          app.REPLAY_FRAMES.push(
+            captureReplayFrame(S, {
+              step: app.REPLAY_FRAMES.length,
+              now,
+              kind: 'reprieve',
+              c: lr.c,
+              from: lr.from,
+              to: lr.to,
+              label: `✨ Royal Reprieve ${sqn(lr.from).toUpperCase()}→${sqn(lr.to).toUpperCase()}`,
+              atmo: app.ATMO,
+              eventTag: 'reprieve',
+              eventText: `✨ Royal Reprieve! ${app.P[lr.c]}'s King escaped to ${sqn(lr.to).toUpperCase()}`,
+            })
+          );
           sfx('reprieve', app.OPT.uiSfx);
           toast(`Royal Reprieve! ${app.P[lr.c]}'s King escaped to ${sqn(lr.to).toUpperCase()}!`);
           const shell = $('board-shell');
@@ -210,6 +236,7 @@ function bindGlobalEvents(): void {
   m?.addEventListener('click', (e) => {
     const target = e.target as HTMLElement | null;
     if (target?.id === 'm' && !app.PENDING_PROMO) {
+      closeReplay();
       saveOpponentNameIfPresent();
       saveStorage();
       closeModal();
@@ -279,6 +306,33 @@ function bindGlobalEvents(): void {
     if (t.dataset.tutDemo === 'cd') {
       sfx('move', app.OPT.uiSfx);
       runCooldownDemo();
+      return;
+    }
+
+    if (t.dataset.replayIdx !== undefined) {
+      sfx('modalOpen', app.OPT.uiSfx);
+      openReplayByIndex(Number(t.dataset.replayIdx));
+      return;
+    }
+
+    if (t.dataset.rpStep !== undefined) {
+      replayGoTo(Number(t.dataset.rpStep));
+      return;
+    }
+
+    if (t.dataset.rpSpd !== undefined) {
+      replayCycleSpeed(Number(t.dataset.rpSpd));
+      return;
+    }
+
+    if (t.dataset.rp) {
+      if (t.dataset.rp === 'first') replayGoTo(0);
+      else if (t.dataset.rp === 'prev') replayStepBy(-1);
+      else if (t.dataset.rp === 'next') replayStepBy(1);
+      else if (t.dataset.rp === 'last') replayGoTo(999999);
+      else if (t.dataset.rp === 'play') replayTogglePlay();
+      else if (t.dataset.rp === 'flip') replayToggleFlip();
+      else if (t.dataset.rp === 'history') replayBackToHistory();
       return;
     }
 
@@ -500,6 +554,7 @@ function bindGlobalEvents(): void {
       sfx('confirm', app.OPT.uiSfx);
       shareMatchResult();
     } else if (a === 'close') {
+      closeReplay();
       saveOpponentNameIfPresent();
       saveStorage();
       closeModal();
@@ -568,10 +623,76 @@ function bindGlobalEvents(): void {
         e.preventDefault();
         return;
       }
+      if (isReplayOpen() && mEl && !mEl.hidden) {
+      if (e.key === 'ArrowLeft') {
+        replayStepBy(-1);
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'ArrowRight') {
+        replayStepBy(1);
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'Home') {
+        replayGoTo(0);
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'End') {
+        replayGoTo(999999);
+        e.preventDefault();
+        return;
+      }
+      if (e.key === ' ') {
+        replayTogglePlay();
+        e.preventDefault();
+        return;
+      }
       if (e.key === 'Escape') {
+        closeReplay();
+        closeModal();
+        e.preventDefault();
+        return;
+      }
+    }
+    if (e.key === 'Escape') {
         closePromoPicker();
         if (mEl && !mEl.hidden) closeModal();
         sfx('desel', app.OPT.uiSfx);
+        e.preventDefault();
+        return;
+      }
+    }
+    if (isReplayOpen() && mEl && !mEl.hidden) {
+      if (e.key === 'ArrowLeft') {
+        replayStepBy(-1);
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'ArrowRight') {
+        replayStepBy(1);
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'Home') {
+        replayGoTo(0);
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'End') {
+        replayGoTo(999999);
+        e.preventDefault();
+        return;
+      }
+      if (e.key === ' ') {
+        replayTogglePlay();
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'Escape') {
+        closeReplay();
+        closeModal();
         e.preventDefault();
         return;
       }

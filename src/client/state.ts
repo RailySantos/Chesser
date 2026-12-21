@@ -1,5 +1,6 @@
 import type { AtmospherePhase } from '../shared/atmosphere';
 import { freshCombos, type MatchCombos } from '../shared/combo';
+import type { ReplayFrame } from '../shared/replay';
 import type { Color, GameState } from '../shared/types';
 import { DEFAULT_OPT, DEFAULT_PROFILE } from './data';
 import type {
@@ -43,6 +44,7 @@ export interface AppState {
   MATCH_MIN_DIFF: number;
   COMBO: MatchCombos;
   ATMO: AtmospherePhase;
+  REPLAY_FRAMES: ReplayFrame[];
 }
 
 const AI_DELAY_MS: Record<Difficulty, number> = {
@@ -81,6 +83,7 @@ export const app: AppState = {
   MATCH_MIN_DIFF: 0,
   COMBO: freshCombos(),
   ATMO: 'calm',
+  REPLAY_FRAMES: [],
 };
 
 export function $<T extends HTMLElement = HTMLElement>(id: string): T | null {

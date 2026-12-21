@@ -20,10 +20,13 @@ import { app, $, escHtml, fmtTime, toast } from './state';
 import { renderTutorialHtml, setTutorialStep } from './tutorial';
 import type { AvatarCategory } from './types';
 
-export function modal(html: string): void {
+export function modal(html: string, boxClass = 'box'): void {
   const mb = $('mb');
   const m = $('m');
-  if (mb) mb.innerHTML = html;
+  if (mb) {
+    mb.className = boxClass;
+    mb.innerHTML = html;
+  }
   if (m) m.hidden = false;
 }
 
@@ -211,14 +214,31 @@ export function openStats(): void {
   const achs = getAchievements(app.PROF, fmtTime);
   const recHtml = (app.PROF.recent || []).length
     ? app.PROF.recent
-        .map(
-          (r) =>
-            `<div class="recent-row"><span class="badge-${r.res.toLowerCase()}">${r.res === 'W' ? 'WIN' : r.res === 'L' ? 'LOSS' : 'DRAW'}</span><span>vs <b>${escHtml(r.opp)}</b> <small>(${escHtml(r.mode)})</small></span><small>${r.moves} moves · ${fmtTime(r.durMs)}</small></div>`
-        )
+        .map((r, idx) => {
+          const dt = r.ts ? new Date(r.ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+          const cdTxt = r.cdMs ? `${(r.cdMs / 1000).toFixed(r.cdMs % 1000 ? 1 : 0)}s` : '1s';
+          const eloTxt =
+            typeof r.eloDelta === 'number'
+              ? `${r.eloDelta >= 0 ? '+' : ''}${r.eloDelta} Elo`
+              : 'Unrated';
+          const hasRp = !!(r.replay && r.replay.frames && r.replay.frames.length > 0);
+          return `<div class="recent-row recent-rich">
+            <span class="badge-${r.res.toLowerCase()}">${r.res === 'W' ? 'WIN' : r.res === 'L' ? 'LOSS' : 'DRAW'}</span>
+            <div class="rec-info">
+              <div><b>vs ${escHtml(r.opp)}</b> <small class="rec-mode">${escHtml(r.mode)} · ${cdTxt}</small></div>
+              <small class="rec-sub">${r.moves} moves · ${r.caps} caps · ${fmtTime(r.durMs)} · ${eloTxt}${dt ? ` · ${dt}` : ''}</small>
+            </div>
+            ${
+              hasRp
+                ? `<button type="button" class="pri sm rec-rp-btn" data-replay-idx="${idx}">▶ Replay</button>`
+                : `<small style="color:var(--mu)">Legacy</small>`
+            }
+          </div>`;
+        })
         .join('')
-    : '<p style="color:var(--mu);font-size:.86rem">No matches played yet. Finish a game to see your history here.</p>';
+    : '<p style="color:var(--mu);font-size:.86rem">No matches played yet. Finish a game to review &amp; replay it here.</p>';
 
-  modal(`<h2>Statistics &amp; Achievements</h2>
+  modal(`<h2>Match History &amp; Stats</h2>
     <div class="kpi-grid">
       <div class="kpi"><small>Total Games</small><b>${app.PROF.games}</b></div>
       <div class="kpi"><small>Wins / Losses</small><b>${app.PROF.wins} / ${app.PROF.losses}</b></div>
@@ -227,12 +247,12 @@ export function openStats(): void {
       <div class="kpi"><small>Best Streak</small><b>${app.PROF.bestStreak || 0}</b></div>
       <div class="kpi"><small>Avg Match</small><b>${avgSec}</b></div>
     </div>
-    <h3>Achievements</h3>
+    <h3>Recent Matches (Click Replay to Review Board)</h3>
+    <div class="recent-list">${recHtml}</div>
+    <h3>Achievements (${achs.filter((a) => a.ok).length} / ${achs.length})</h3>
     <div class="ach-grid">
       ${achs.map((a) => `<div class="ach ${a.ok ? 'unlocked' : ''}"><span class="a-ico">${a.ico}</span><div><b>${a.name}</b><small>${a.desc}</small></div></div>`).join('')}
     </div>
-    <h3>Recent Matches</h3>
-    <div class="recent-list">${recHtml}</div>
     <div class="row" style="margin-top:12px"><button class="pri" data-a="close">Done</button></div>`);
 }
 
@@ -418,6 +438,7 @@ export function showMatchSummary(dur: number): void {
     <p style="font-size:.82rem;color:var(--mu);text-align:center">Local &amp; AI games are unrated. Global rating changes apply to online ranked matches.</p>
     <div class="row" style="justify-content:center;margin-top:14px">
       <button class="pri" data-a="play">Rematch</button>
+      <button class="ghost-btn" data-replay-idx="0">▶ Replay Match</button>
       <button class="ghost-btn" data-a="share-result">Share Result</button>
       <button class="ghost-btn" data-a="stats">Match History</button>
       <button class="ghost-btn" data-a="menu">Main Menu</button>

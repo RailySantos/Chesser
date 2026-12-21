@@ -9,6 +9,7 @@ import * as C from '../shared/combo';
 import * as E from '../shared/engine';
 import * as M from '../shared/missions';
 import * as R from '../shared/ranks';
+import * as RP from '../shared/replay';
 import * as G from './glicko';
 import {
   ClientMsg,
@@ -386,6 +387,54 @@ t(
   A.evaluateAtmosphere(2, 30, 'intense') === 'intense' &&
     A.evaluateAtmosphere(0, 32, 'finale') === 'finale' &&
     A.getAtmosphereInfo('finale').nextAt === null
+);
+
+// 5h. Phase 17: Match History & Interactive Replay System
+const rpGame = E.fresh(1000, 1000, 'supreme');
+const f0 = RP.createInitialReplayFrame(rpGame);
+E.tryMove(rpGame, 'w', 52, 36, 1500); // e2->e4
+const f1 = RP.captureReplayFrame(rpGame, {
+  step: 1,
+  now: 1500,
+  kind: 'move',
+  c: 'w',
+  from: 52,
+  to: 36,
+  label: 'W Pawn E2→E4',
+  atmo: 'calm',
+});
+t(
+  'replay: board encode/decode reconstructs initial and post-move positions losslessly',
+  f0.board.length === 128 &&
+    RP.decodeBoard(f0.board)[52] === 'wP' &&
+    RP.decodeBoard(f0.board)[36] === null &&
+    RP.decodeBoard(f1.board)[52] === null &&
+    RP.decodeBoard(f1.board)[36] === 'wP' &&
+    f1.cdLeftW === 1000 &&
+    f1.at === 500
+);
+
+const sampleRec: RP.MatchReplayRecord = {
+  id: 'rp_test',
+  white: 'Alice',
+  black: 'Bob',
+  mySide: 'w',
+  mode: 'supreme',
+  modeLabel: 'Supreme · Local 2P',
+  cdMs: 1000,
+  winner: 'w',
+  why: 'elimination',
+  durMs: 5000,
+  ts: Date.now(),
+  eloDelta: null,
+  frames: [f0, f1],
+};
+t(
+  'replay: step clamping navigates safely without mutating original match data',
+  RP.clampReplayStep(sampleRec, -5) === 0 &&
+    RP.clampReplayStep(sampleRec, 999) === 1 &&
+    sampleRec.frames.length === 2 &&
+    sampleRec.winner === 'w'
 );
 
 // 6. Glicko-1 update math

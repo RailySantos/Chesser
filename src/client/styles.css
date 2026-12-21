@@ -949,10 +949,73 @@ body.mode-supreme .match-bar{border-color:#c98a38}
 .ach .a-ico{font-size:1.35rem}
 .ach b{display:block;font-size:.82rem;color:#fff5e0}
 .ach small{display:block;font-size:.7rem;color:var(--mu)}
-.recent-list{display:flex;flex-direction:column;gap:6px;max-height:190px;overflow-y:auto;margin:6px 0}
+.recent-list{display:flex;flex-direction:column;gap:6px;max-height:220px;overflow-y:auto;margin:6px 0}
 .recent-row{
   display:flex;align-items:center;justify-content:space-between;gap:8px;
   background:var(--panel-3);border:1.5px solid #704929;border-radius:11px;padding:7px 10px;font-size:.82rem;
+}
+.recent-rich .rec-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.recent-rich .rec-mode{color:var(--gold);margin-left:4px;font-weight:700}
+.recent-rich .rec-sub{color:var(--mu);font-size:.73rem}
+.rec-rp-btn{padding:.34em .75em!important;font-size:.75rem!important;min-height:auto!important;flex-shrink:0}
+
+/* Phase 17: Interactive Chess.com-Style Match Replay Viewer */
+.box.box-replay{max-width:860px;padding:18px}
+.rp-wrap{display:flex;flex-direction:column;gap:10px}
+.rp-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.rp-head h2{margin:0 0 3px;font-size:1.35rem}
+.rp-sub{font-size:.8rem;color:var(--mu)}
+.rp-sub b{color:var(--cream)}
+.rp-head-acts{display:flex;gap:6px;flex-shrink:0}
+.rp-grid{display:grid;grid-template-columns:minmax(280px,430px) minmax(220px,1fr);gap:14px;align-items:start}
+.rp-board-col{display:flex;flex-direction:column;gap:8px}
+.rp-meta-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:.78rem;color:var(--cream)}
+.rp-clock,.rp-pos-txt{font:700 .78rem/1 "Chakra Petch",monospace;background:var(--panel-3);border:1.5px solid #7c522e;border-radius:8px;padding:4px 8px}
+.rp-event-banner{
+  font-size:.8rem;font-weight:700;text-align:center;padding:5px 10px;border-radius:10px;
+  background:#3b2412;border:1.5px solid var(--gold);color:#fff6dc;
+}
+.rp-event-banner.rp-ev-freeze{background:#183b5c;border-color:#7ad2ff;color:#dff5ff}
+.rp-event-banner.rp-ev-reprieve{background:#523812;border-color:#ffe484;color:#fff6cc}
+.rp-event-banner.rp-ev-combo{background:#662218;border-color:#ff9c47;color:#ffe6c2}
+.rp-board-frame{
+  width:100%;aspect-ratio:1;border-radius:8px;padding:6px;
+  background:linear-gradient(155deg,#7d512c,#4a2c16);border:2.5px solid #2b160a;
+  box-shadow:0 12px 26px #0009;
+}
+.rp-board{
+  width:100%;height:100%;display:grid;grid-template:repeat(8,1fr)/repeat(8,1fr);
+  border-radius:4px;overflow:hidden;user-select:none;
+}
+.rp-controls{display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap}
+.rp-controls button{padding:.42em .7em;min-height:auto;font-size:.82rem}
+.rp-play-btn{min-width:86px}
+.rp-speeds{display:inline-flex;gap:4px;margin-left:4px}
+.rp-speeds button{padding:.36em .55em;font-size:.74rem}
+.rp-side-col{display:flex;flex-direction:column;gap:8px;min-width:0}
+.rp-side-col h3{margin:2px 0 0}
+.rp-info-box{background:var(--panel-3);border:1.5px solid #754d2b;border-radius:12px;padding:9px 11px}
+.rp-stats-mini{display:flex;justify-content:space-between;gap:6px;font-size:.73rem;color:var(--mu);margin-top:6px}
+.rp-stats-mini b{color:var(--cream)}
+.rp-end-note{display:block;margin-top:5px;font-size:.72rem;color:var(--gold-hi)}
+.rp-timeline{
+  display:flex;flex-direction:column;gap:4px;max-height:330px;overflow-y:auto;
+  background:#231309;border:1.5px solid #6e4829;border-radius:11px;padding:6px;
+}
+.rp-step{
+  width:100%;justify-content:flex-start;text-align:left;padding:5px 8px;min-height:auto;
+  font-size:.76rem;border-radius:8px;background:transparent;color:var(--cream);
+  border:1.5px solid transparent;box-shadow:none;text-shadow:none;gap:6px;
+}
+.rp-step:hover:not(:disabled){background:#3d2413;transform:none;box-shadow:none}
+.rp-step.on{background:linear-gradient(90deg,#6e4822,#4c2f15);border-color:var(--gold);color:#fff6dc}
+.rp-num{font:700 .7rem/1 "Chakra Petch",monospace;color:var(--mu);min-width:24px}
+.rp-lbl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rp-step time{font:600 .7rem/1 "Chakra Petch",monospace;color:var(--mu);flex-shrink:0}
+.rp-ev{font-size:.78rem;flex-shrink:0}
+@media (max-width:780px){
+  .rp-grid{grid-template-columns:1fr}
+  .rp-timeline{max-height:190px}
 }
 .badge-w{color:var(--ok);font-weight:800}.badge-l{color:#ff7878;font-weight:800}.badge-d{color:var(--gold);font-weight:800}
 
