@@ -374,16 +374,52 @@ main{animation:screenIn .3s cubic-bezier(.22,1,.36,1)}
 .st.rdy{color:var(--ok)}.st.cd{color:var(--cap)}
 .barw{height:10px;background:#201209;border-radius:999px;overflow:hidden;border:1.5px solid #754d2b;box-shadow:inset 0 2px 3px #0006}
 .barw i{display:block;height:100%;width:100%;background:var(--ok);border-radius:999px;transition:background .15s}
-.caps-tray{min-height:26px;display:flex;flex-wrap:wrap;align-items:center;gap:2px;font-size:.8rem;color:var(--mu)}
-.mini{display:inline-flex}.mini .pc{width:22px;height:22px}
+.caps-tray{
+  min-height:30px;display:flex;align-items:center;justify-content:space-between;gap:6px;
+  font-size:.8rem;color:var(--mu);background:linear-gradient(180deg,#7a5233,#5e3d24);
+  border:1.5px solid #b5845466;box-shadow:inset 0 1px 3px #0005;
+  border-radius:10px;padding:3px 7px;
+}
+.cap-empty{font-size:.74rem;color:#e8d4b4;opacity:.85}
+.cap-list{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0;flex:1}
+.cap-grp{display:inline-flex;align-items:center;flex-shrink:0}
+.cap-grp .mini{display:inline-flex}
+.cap-grp .mini + .mini{margin-left:-9px}
+.mini .pc{width:23px;height:23px;filter:drop-shadow(0 1px 1.5px #0009)}
+.cap-grp .mini.b .pc{filter:drop-shadow(0 0 1.2px #f6e7cbcc) drop-shadow(0 1px 1.5px #0008)}
+.cap-pts{
+  font:700 .68rem/1 "Chakra Petch",monospace;color:var(--gold-hi);
+  background:#3b2414;border:1px solid #8a5c34;border-radius:999px;
+  padding:2px 6px;white-space:nowrap;flex-shrink:0;
+}
+.fly-cap{
+  position:fixed;pointer-events:none;z-index:60;display:flex;align-items:center;justify-content:center;
+  will-change:transform,opacity;
+}
+.fly-cap .pc{width:100%;height:100%;filter:drop-shadow(0 6px 8px #000a)}
 .card-foot{display:flex;justify-content:space-between;font-size:.75rem;color:var(--mu);border-top:1px solid #fff2d61f;padding-top:6px}
 
 /* Material Bar Panel */
 .mat-panel{padding:11px 13px;border-radius:var(--radius-md)}
-.mat-panel h4{margin:0 0 7px;font-size:.78rem;text-transform:uppercase;letter-spacing:.1em;color:var(--gold)}
-.mat-bar{height:11px;border-radius:999px;background:#26160c;overflow:hidden;display:flex;border:1.5px solid #7d532e;box-shadow:inset 0 2px 3px #0006}
-.mat-w{background:linear-gradient(90deg,#f7e8c8,#ebc463);transition:width .25s ease}
-.mat-b{background:linear-gradient(90deg,#646880,#393b4b);transition:width .25s ease}
+.mat-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px}
+.mat-panel h4{margin:0;font-size:.78rem;text-transform:uppercase;letter-spacing:.1em;color:var(--gold)}
+.mat-lead{
+  font:800 .68rem/1 "Chakra Petch",monospace;letter-spacing:.04em;
+  padding:3px 7px;border-radius:999px;white-space:nowrap;
+}
+.mat-lead.even{background:#322014;color:var(--mu);border:1px solid #6e4a2b}
+.mat-lead.w{background:linear-gradient(180deg,#fae6b4,#dfba66);color:#2c1808;border:1px solid #fff4d4}
+.mat-lead.b{background:linear-gradient(180deg,#595d75,#35374a);color:#f3f4fa;border:1px solid #969cb8}
+.mat-bar{
+  position:relative;height:12px;border-radius:999px;background:#26160c;
+  overflow:hidden;display:flex;border:1.5px solid #7d532e;box-shadow:inset 0 2px 3px #0006;
+}
+.mat-w{background:linear-gradient(90deg,#f7e8c8,#ebc463);transition:width .28s cubic-bezier(.25,.9,.35,1)}
+.mat-b{background:linear-gradient(90deg,#646880,#393b4b);transition:width .28s cubic-bezier(.25,.9,.35,1)}
+.mat-mid{
+  position:absolute;top:-1px;bottom:-1px;left:50%;width:2px;transform:translateX(-1px);
+  background:#1f1108cc;box-shadow:0 0 0 1px #ffffff33;pointer-events:none;
+}
 .mat-nums{display:flex;justify-content:space-between;font-size:.79rem;margin-top:6px;color:var(--cream)}
 
 /* CHESSBOARD & OVERLAYS (Main Visual Focus) */

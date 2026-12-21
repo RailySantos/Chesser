@@ -1,5 +1,5 @@
 import { legal } from '../shared/engine';
-import { F, NM, type Color, type PieceType } from '../shared/types';
+import { MAT, F, NM, type Color, type PieceType } from '../shared/types';
 import { analyzeBoard, calcMaterial } from './analysis';
 import { sfx } from './audio';
 import { avSvg, getAvatarDef, pc } from './data';
@@ -184,6 +184,7 @@ export function playFx(): void {
             .map((n) => `<i class="pt" style="--a:${n * 60}deg"></i>`)
             .join('') +
           `<span class="fx ghost p ${h.c === 'w' ? 'b' : 'w'}">${pc(h.cap)}</span>`;
+        if (h.c) spawnFlyingCapture(h.c, h.cap, el);
         if (app.OPT.anim === 'full') {
           bd.animate(
             [
@@ -267,8 +268,103 @@ export function renderPlayerCard(
       <small id="pre-tag-${c}">${preText}</small>
     </div>
     <div class="barw"><i id="bar-${c}"></i></div>
-    <div class="caps-tray">${S.cap[c].map((x) => `<span class="p mini ${x[0]}">${pc(x[1] as PieceType)}</span>`).join('') || '<small>No captures yet</small>'}</div>
+    <div class="caps-tray">${renderCapturedTray(S.cap[c])}</div>
     <div class="card-foot"><span>Captured: <b>${S.cap[c].length}</b></span><span>Pieces left: <b>${left}</b></span><span>Mat: <b>${c === 'w' ? mat.w : mat.b}</b></span></div>`;
+}
+
+const CAP_ORDER: readonly PieceType[] = ['Q', 'R', 'B', 'N', 'P'] as const;
+
+function spawnFlyingCapture(
+  capturer: Color,
+  capType: PieceType,
+  fromEl: HTMLElement
+): void {
+  if (app.OPT.anim === 'off') return;
+  if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    return;
+  }
+  const card = cardElFor(capturer);
+  const tray = card?.querySelector<HTMLElement>('.caps-tray');
+  if (!tray) return;
+
+  const src = fromEl.getBoundingClientRect();
+  const dst = tray.getBoundingClientRect();
+  if (!src.width || !dst.width) return;
+
+  const size = Math.max(28, Math.min(54, src.width * 0.8));
+  const oppColor: Color = capturer === 'w' ? 'b' : 'w';
+  const fly = document.createElement('div');
+  fly.className = `fly-cap p ${oppColor}`;
+  fly.setAttribute('aria-hidden', 'true');
+  fly.style.left = `${src.left + src.width / 2 - size / 2}px`;
+  fly.style.top = `${src.top + src.height / 2 - size / 2}px`;
+  fly.style.width = `${size}px`;
+  fly.style.height = `${size}px`;
+  fly.innerHTML = pc(capType);
+  document.body.appendChild(fly);
+
+  const tx = dst.left + Math.min(dst.width - 14, Math.max(18, dst.width * 0.5)) - (src.left + src.width / 2);
+  const ty = dst.top + dst.height / 2 - (src.top + src.height / 2);
+  const dur = app.OPT.anim === 'subtle' ? 210 : 320;
+  const arc = app.OPT.anim === 'subtle' ? -14 : -34;
+
+  let cleaned = false;
+  const cleanup = (): void => {
+    if (cleaned) return;
+    cleaned = true;
+    fly.remove();
+  };
+
+  const anim = fly.animate(
+    [
+      { transform: 'translate(0, 0) scale(1)', opacity: 1 },
+      { transform: `translate(${tx * 0.45}px, ${ty * 0.45 + arc}px) scale(0.92)`, opacity: 0.95, offset: 0.45 },
+      { transform: `translate(${tx}px, ${ty}px) scale(0.42)`, opacity: 0.15 },
+    ],
+    { duration: dur, easing: 'cubic-bezier(.22,.85,.35,1)', fill: 'forwards' }
+  );
+  anim.onfinish = () => {
+    cleanup();
+    const curTray = cardElFor(capturer)?.querySelector<HTMLElement>('.caps-tray');
+    curTray?.animate(
+      [
+        { filter: 'brightness(1.4)', transform: 'scale(1.03)' },
+        { filter: 'brightness(1)', transform: 'scale(1)' },
+      ],
+      { duration: 190, easing: 'ease-out' }
+    );
+  };
+  setTimeout(cleanup, dur + 80);
+}
+
+function renderCapturedTray(caps: string[]): string {
+  if (!caps.length) return '<small class="cap-empty">No captures yet</small>';
+
+  const counts = new Map<PieceType, { color: Color; count: number }>();
+  let totalPts = 0;
+  for (const code of caps) {
+    const color = code[0] as Color;
+    const type = code[1] as PieceType;
+    totalPts += MAT[type] || 0;
+    const prev = counts.get(type);
+    if (prev) prev.count += 1;
+    else counts.set(type, { color, count: 1 });
+  }
+
+  const groups: string[] = [];
+  for (const type of CAP_ORDER) {
+    const entry = counts.get(type);
+    if (!entry) continue;
+    const pts = (MAT[type] || 0) * entry.count;
+    const title = `${entry.count}× ${NM[type]} (${pts} pt${pts === 1 ? '' : 's'})`;
+    const icons = Array.from(
+      { length: entry.count },
+      () => `<span class="p mini ${entry.color}">${pc(type)}</span>`
+    ).join('');
+    groups.push(`<span class="cap-grp" title="${title}">${icons}</span>`);
+  }
+
+  return `<div class="cap-list">${groups.join('')}</div>${totalPts > 0 ? `<span class="cap-pts" title="Total captured value">${totalPts} pt${totalPts === 1 ? '' : 's'}</span>` : ''}`;
 }
 
 function sqnFrom(i: number): string {
@@ -404,9 +500,12 @@ export function render(): void {
   if (matPanel) {
     const totMat = Math.max(1, mat.w + mat.b);
     const wPct = Math.round((mat.w / totMat) * 100);
-    matPanel.innerHTML = `<h4>Material Balance</h4>
-      <div class="mat-bar"><div class="mat-w" style="width:${wPct}%"></div><div class="mat-b" style="width:${100 - wPct}%"></div></div>
-      <div class="mat-nums"><span>White: <b>${mat.w}</b></span><span>${mat.diff === 0 ? 'Even' : mat.diff > 0 ? `White +${mat.diff}` : `Black +${-mat.diff}`}</span><span>Black: <b>${mat.b}</b></span></div>`;
+    const leadCls = mat.diff === 0 ? 'even' : mat.diff > 0 ? 'w' : 'b';
+    const leadTxt =
+      mat.diff === 0 ? 'EVEN' : mat.diff > 0 ? `WHITE +${mat.diff}` : `BLACK +${-mat.diff}`;
+    matPanel.innerHTML = `<div class="mat-head"><h4>Material Balance</h4><span class="mat-lead ${leadCls}">${leadTxt}</span></div>
+      <div class="mat-bar"><div class="mat-w" style="width:${wPct}%"></div><div class="mat-b" style="width:${100 - wPct}%"></div><i class="mat-mid" aria-hidden="true"></i></div>
+      <div class="mat-nums"><span>White: <b>${mat.w}</b></span><span>Black: <b>${mat.b}</b></span></div>`;
   }
 
   const cks = (['w', 'b'] as const)
