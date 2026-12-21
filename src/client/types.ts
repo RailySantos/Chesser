@@ -109,6 +109,7 @@ export interface BoardAnalysis {
   attacked: Record<number, number>;
   defended: Record<number, number>;
   hanging: Record<number, number>;
+  byCheaper: Record<number, number>;
 }
 
 export interface MaterialBalance {

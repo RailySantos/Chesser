@@ -345,6 +345,9 @@ export function render(): void {
     if (S.status === 'play' && (p || ghost)) {
       k += hasInteractPiece ? ' can-grab' : ' no-grab';
     }
+    if (S.status === 'play' && mySide && p && p[0] === mySide && now < S.ready[mySide]) {
+      k += ' side-cd';
+    }
 
     let indHtml = '';
     if (ANL && S.status === 'play') {
@@ -355,9 +358,12 @@ export function render(): void {
       if (p && (!mySide || p[0] === mySide)) {
         if (ANL.hanging[i]) {
           k += ' is-hanging';
-          indHtml += '<span class="ind-badge ind-hang" title="Hanging piece (undefended)">!</span>';
+          indHtml += '<span class="ind-badge ind-hang" title="Hanging piece (attacked &amp; undefended)">!</span>';
+        } else if (ANL.byCheaper[i]) {
+          k += ' is-cheaper';
+          indHtml += '<span class="ind-badge ind-warn" title="Attacked by a lower-value piece">⚠</span>';
         } else if (app.OPT.threatInd === 'full' && ANL.attacked[i] && p[1] !== 'K') {
-          indHtml += '<span class="ind-badge ind-atk" title="Under attack">⚔</span>';
+          indHtml += '<span class="ind-badge ind-atk" title="Under attack (defended)">⚔</span>';
         }
         if (app.OPT.threatInd === 'full' && ANL.defended[i] && p[1] !== 'K') {
           indHtml += '<span class="ind-badge ind-def" title="Protected">🛡</span>';
@@ -370,7 +376,8 @@ export function render(): void {
       const pct = Math.max(0, Math.min(1, recLeft / S.rcd));
       const dash = 251.2;
       const off = dash * (1 - pct);
-      recHtml = `<svg class="rec-ring" data-rec="${i}" viewBox="0 0 100 100"><circle class="bg" cx="50" cy="50" r="40"/><circle class="fg" cx="50" cy="50" r="40" stroke-dasharray="${dash}" stroke-dashoffset="${off.toFixed(1)}"/></svg>`;
+      const secTxt = (recLeft / 1000).toFixed(1) + 's';
+      recHtml = `<svg class="rec-ring" data-rec="${i}" viewBox="0 0 100 100"><circle class="bg" cx="50" cy="50" r="40"/><circle class="fg" cx="50" cy="50" r="40" stroke-dasharray="${dash}" stroke-dashoffset="${off.toFixed(1)}"/></svg><span class="rec-time" data-rectime="${i}">${secTxt}</span>`;
     }
 
     // Real piece dims subtly if its move is queued; projected ghost renders clearly at destination

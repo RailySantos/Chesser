@@ -78,6 +78,13 @@ function tick(): void {
       }
       if (l > 0) app.RD[c] = 0;
 
+      // Clear & crisp card state classes (cooling vs ready)
+      const stateCard = cardElFor(c);
+      if (stateCard) {
+        stateCard.classList.toggle('card-cd', l > 0 && S.status === 'play');
+        stateCard.classList.toggle('card-rdy', l <= 0 && S.status === 'play');
+      }
+
       if (S.status === 'play' && !promoPaused && l <= 0 && app.Q[c].length > 0) {
         const next = app.Q[c][0];
         if (next && (S.rec[next.from] || 0) <= now) {
@@ -116,6 +123,11 @@ function tick(): void {
           const dash = 251.2;
           const pct = Math.max(0, Math.min(1, left / S.rcd));
           ring.setAttribute('stroke-dashoffset', (dash * (1 - pct)).toFixed(1));
+        }
+        const rt = board?.querySelector<HTMLElement>(`[data-rectime="${sq}"]`);
+        if (rt) {
+          const nextTxt = (left / 1000).toFixed(1) + 's';
+          if (rt.textContent !== nextTxt) rt.textContent = nextTxt;
         }
       }
     }
