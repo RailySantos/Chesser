@@ -28,6 +28,13 @@ import {
 import { render } from './render';
 import { app, $, applyVisualPrefs, cardElFor, fmtTime, toast } from './state';
 import { loadStorage, saveStorage } from './storage';
+import {
+  openFriends,
+  removeFriend,
+  respondFriendRequest,
+  sendFriendRequest,
+  viewFriendProfile,
+} from './friends';
 import { getTutorialStep, runCooldownDemo } from './tutorial';
 import type { AnimMode, BoardTheme, Difficulty, PieceTheme, ThreatMode } from './types';
 
@@ -159,6 +166,33 @@ function bindGlobalEvents(): void {
       return;
     }
 
+    if (t.dataset.frtab === 'friends' || t.dataset.frtab === 'requests') {
+      sfx('tab', app.OPT.uiSfx);
+      openFriends(t.dataset.frtab);
+      return;
+    }
+
+    if (t.dataset.frAccept) {
+      void respondFriendRequest(t.dataset.frAccept, true);
+      return;
+    }
+
+    if (t.dataset.frDecline) {
+      void respondFriendRequest(t.dataset.frDecline, false);
+      return;
+    }
+
+    if (t.dataset.frRm) {
+      void removeFriend(t.dataset.frRm);
+      return;
+    }
+
+    if (t.dataset.frView) {
+      sfx('modalOpen', app.OPT.uiSfx);
+      void viewFriendProfile(t.dataset.frView);
+      return;
+    }
+
     if (t.dataset.tutStep !== undefined) {
       sfx('tab', app.OPT.uiSfx);
       openHow(Number(t.dataset.tutStep));
@@ -287,6 +321,11 @@ function bindGlobalEvents(): void {
     } else if (a === 'stats') {
       sfx('modalOpen', app.OPT.uiSfx);
       openStats();
+    } else if (a === 'friends') {
+      sfx('modalOpen', app.OPT.uiSfx);
+      openFriends();
+    } else if (a === 'fr-send') {
+      void sendFriendRequest();
     } else if (a === 'leaderboard') {
       sfx('modalOpen', app.OPT.uiSfx);
       openLeaderboard();

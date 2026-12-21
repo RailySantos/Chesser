@@ -213,6 +213,32 @@ export interface GuestCreateResponse {
   profile: PlayerPublic;
 }
 
+export type FriendStatus = 'online' | 'in-match' | 'offline';
+
+export interface FriendEntry {
+  id: string;
+  name: string;
+  avatar: AvatarId;
+  rating: number;
+  provisional: boolean;
+  status: FriendStatus;
+}
+
+export interface FriendRequestEntry {
+  id: string;
+  name: string;
+  avatar: AvatarId;
+  rating: number;
+  direction: 'in' | 'out';
+  ts: number;
+}
+
+export interface FriendsListResponse {
+  friends: FriendEntry[];
+  incoming: FriendRequestEntry[];
+  outgoing: FriendRequestEntry[];
+}
+
 export interface RoomPlayerInfo {
   id: string;
   name: string;

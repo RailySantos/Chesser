@@ -8,6 +8,7 @@ import * as E from '../shared/engine';
 import * as G from './glicko';
 import {
   ClientMsg,
+  FriendsListResponse,
   GuestCreateResponse,
   LeaderboardResponse,
   ServerMsg,
@@ -309,6 +310,60 @@ async function runIntegration(): Promise<void> {
       'leaderboard from real data',
       lb.total === 2 && lb.rows[0].rank === 1 && lb.me !== null && lb.me.rank >= 1
     );
+
+    // Phase 8: Friend System end-to-end persistence & duplicate checks
+    const selfReq = await fetch(`${baseUrl}/api/friends/request`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: g1.id, secret: g1.secret, target: g1.id }),
+    });
+    t('friends: cannot add self', selfReq.status === 400);
+
+    const addReq = await fetch(`${baseUrl}/api/friends/request`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: g1.id, secret: g1.secret, target: 'Bob' }),
+    });
+    t('friends: send request by username', addReq.status === 200);
+
+    const dupReq = await fetch(`${baseUrl}/api/friends/request`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: g1.id, secret: g1.secret, target: g2.id }),
+    });
+    t('friends: duplicate request blocked', dupReq.status === 409);
+
+    const bListBefore = (await (
+      await fetch(`${baseUrl}/api/friends?id=${g2.id}&secret=${g2.secret}`)
+    ).json()) as FriendsListResponse;
+    t('friends: incoming request visible', bListBefore.incoming.length === 1 && bListBefore.incoming[0].id === g1.id);
+
+    const acceptResp = await fetch(`${baseUrl}/api/friends/respond`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: g2.id, secret: g2.secret, targetId: g1.id, accept: true }),
+    });
+    t('friends: accept request succeeds', acceptResp.status === 200);
+
+    const aListAfter = (await (
+      await fetch(`${baseUrl}/api/friends?id=${g1.id}&secret=${g1.secret}`)
+    ).json()) as FriendsListResponse;
+    t(
+      'friends: mutual friendship persisted with online status',
+      aListAfter.friends.length === 1 &&
+        aListAfter.friends[0].id === g2.id &&
+        aListAfter.friends[0].status === 'online'
+    );
+
+    const rmResp = await fetch(`${baseUrl}/api/friends/remove`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: g1.id, secret: g1.secret, targetId: g2.id }),
+    });
+    const bListAfterRm = (await (
+      await fetch(`${baseUrl}/api/friends?id=${g2.id}&secret=${g2.secret}`)
+    ).json()) as FriendsListResponse;
+    t('friends: remove cleans both sides', rmResp.status === 200 && bListAfterRm.friends.length === 0);
 
     console.log(`${ok} checks passed`);
   } finally {

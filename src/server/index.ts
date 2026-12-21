@@ -8,6 +8,10 @@ import {
   AvatarId,
   ClientMsg,
   Color,
+  FriendEntry,
+  FriendRequestEntry,
+  FriendStatus,
+  FriendsListResponse,
   GameEndReason,
   GameState,
   GuestCreateResponse,
@@ -95,6 +99,19 @@ interface QueueEntry {
   ws: AuthedWebSocket;
   rating: number;
 }
+
+interface StoredFriendReq {
+  id: string;
+  ts: number;
+}
+
+interface StoredFriends {
+  friends: string[];
+  incoming: StoredFriendReq[];
+  outgoing: StoredFriendReq[];
+}
+
+const emptyFriends = (): StoredFriends => ({ friends: [], incoming: [], outgoing: [] });
 
 const hashSecret = (s: string): string =>
   crypto.createHash('sha256').update(s).digest('hex');
@@ -307,6 +324,200 @@ async function main(): Promise<void> {
         } else {
           json(res, 404, { error: 'not found' });
         }
+        return;
+      }
+
+      const loadFriends = async (pid: string): Promise<StoredFriends> => {
+        const cur = await db.get<StoredFriends>('f:' + pid);
+        return cur
+          ? {
+              friends: Array.isArray(cur.friends) ? cur.friends : [],
+              incoming: Array.isArray(cur.incoming) ? cur.incoming : [],
+              outgoing: Array.isArray(cur.outgoing) ? cur.outgoing : [],
+            }
+          : emptyFriends();
+      };
+
+      const friendStatus = (fid: string): FriendStatus => {
+        const r = roomOf(fid);
+        if (r && r.status === 'play') return 'in-match';
+        return socks.has(fid) ? 'online' : 'offline';
+      };
+
+      if (u.pathname === '/api/friends' && req.method === 'GET') {
+        const id = u.searchParams.get('id');
+        const secret = u.searchParams.get('secret');
+        if (!(await auth(id, secret))) {
+          json(res, 403, { error: 'auth' });
+          return;
+        }
+        const f = await loadFriends(id!);
+        const friends: FriendEntry[] = [];
+        for (const fid of f.friends) {
+          const p = await db.get<StoredPlayer>('p:' + fid);
+          if (!p) continue;
+          friends.push({
+            id: p.id,
+            name: p.name,
+            avatar: p.avatar,
+            rating: Math.round(p.rating),
+            provisional: p.rd > 110 || p.ranked < 10,
+            status: friendStatus(p.id),
+          });
+        }
+        const incoming: FriendRequestEntry[] = [];
+        for (const reqItem of f.incoming) {
+          const p = await db.get<StoredPlayer>('p:' + reqItem.id);
+          if (!p) continue;
+          incoming.push({
+            id: p.id,
+            name: p.name,
+            avatar: p.avatar,
+            rating: Math.round(p.rating),
+            direction: 'in',
+            ts: reqItem.ts,
+          });
+        }
+        const outgoing: FriendRequestEntry[] = [];
+        for (const reqItem of f.outgoing) {
+          const p = await db.get<StoredPlayer>('p:' + reqItem.id);
+          if (!p) continue;
+          outgoing.push({
+            id: p.id,
+            name: p.name,
+            avatar: p.avatar,
+            rating: Math.round(p.rating),
+            direction: 'out',
+            ts: reqItem.ts,
+          });
+        }
+        const payload: FriendsListResponse = { friends, incoming, outgoing };
+        json(res, 200, payload);
+        return;
+      }
+
+      if (u.pathname === '/api/friends/request' && req.method === 'POST') {
+        const b = await readBody(req);
+        if (!(await auth(b.id, b.secret))) {
+          json(res, 403, { error: 'auth' });
+          return;
+        }
+        const myId = b.id as string;
+        const targetRaw = clean(b.target, 24);
+        if (!targetRaw) {
+          json(res, 400, { error: 'Enter a player username or ID' });
+          return;
+        }
+
+        // Lookup by exact ID first, then case-insensitive username
+        let targetPlayer = await db.get<StoredPlayer>('p:' + targetRaw);
+        if (!targetPlayer) {
+          const allPlayers = await db.list<StoredPlayer>('p:');
+          const lower = targetRaw.toLowerCase();
+          targetPlayer =
+            allPlayers.find((p) => p.name.toLowerCase() === lower && p.id !== myId) ?? null;
+        }
+        if (!targetPlayer) {
+          json(res, 404, { error: 'Player not found' });
+          return;
+        }
+        if (targetPlayer.id === myId) {
+          json(res, 400, { error: 'You cannot add yourself' });
+          return;
+        }
+
+        const mine = await loadFriends(myId);
+        const theirs = await loadFriends(targetPlayer.id);
+
+        if (mine.friends.includes(targetPlayer.id)) {
+          json(res, 409, { error: 'Already friends' });
+          return;
+        }
+        if (mine.outgoing.some((x) => x.id === targetPlayer!.id)) {
+          json(res, 409, { error: 'Friend request already sent' });
+          return;
+        }
+
+        // If they already sent us a request, accept automatically!
+        if (mine.incoming.some((x) => x.id === targetPlayer!.id)) {
+          mine.incoming = mine.incoming.filter((x) => x.id !== targetPlayer!.id);
+          theirs.outgoing = theirs.outgoing.filter((x) => x.id !== myId);
+          if (!mine.friends.includes(targetPlayer.id)) mine.friends.push(targetPlayer.id);
+          if (!theirs.friends.includes(myId)) theirs.friends.push(myId);
+          await Promise.all([
+            db.set('f:' + myId, mine),
+            db.set('f:' + targetPlayer.id, theirs),
+          ]);
+          json(res, 200, { ok: true, accepted: true, name: targetPlayer.name });
+          return;
+        }
+
+        const ts = Date.now();
+        mine.outgoing.push({ id: targetPlayer.id, ts });
+        theirs.incoming.push({ id: myId, ts });
+        await Promise.all([
+          db.set('f:' + myId, mine),
+          db.set('f:' + targetPlayer.id, theirs),
+        ]);
+        json(res, 200, { ok: true, accepted: false, name: targetPlayer.name });
+        return;
+      }
+
+      if (u.pathname === '/api/friends/respond' && req.method === 'POST') {
+        const b = await readBody(req);
+        if (!(await auth(b.id, b.secret))) {
+          json(res, 403, { error: 'auth' });
+          return;
+        }
+        const myId = b.id as string;
+        const targetId = clean(b.targetId, 24);
+        const accept = Boolean(b.accept);
+        const mine = await loadFriends(myId);
+        const theirs = await loadFriends(targetId);
+
+        const hadReq = mine.incoming.some((x) => x.id === targetId);
+        if (!hadReq) {
+          json(res, 404, { error: 'Request not found' });
+          return;
+        }
+        mine.incoming = mine.incoming.filter((x) => x.id !== targetId);
+        theirs.outgoing = theirs.outgoing.filter((x) => x.id !== myId);
+
+        if (accept) {
+          if (!mine.friends.includes(targetId)) mine.friends.push(targetId);
+          if (!theirs.friends.includes(myId)) theirs.friends.push(myId);
+        }
+        await Promise.all([
+          db.set('f:' + myId, mine),
+          db.set('f:' + targetId, theirs),
+        ]);
+        json(res, 200, { ok: true, accepted: accept });
+        return;
+      }
+
+      if (u.pathname === '/api/friends/remove' && req.method === 'POST') {
+        const b = await readBody(req);
+        if (!(await auth(b.id, b.secret))) {
+          json(res, 403, { error: 'auth' });
+          return;
+        }
+        const myId = b.id as string;
+        const targetId = clean(b.targetId, 24);
+        const mine = await loadFriends(myId);
+        const theirs = await loadFriends(targetId);
+
+        mine.friends = mine.friends.filter((x) => x !== targetId);
+        mine.outgoing = mine.outgoing.filter((x) => x.id !== targetId);
+        mine.incoming = mine.incoming.filter((x) => x.id !== targetId);
+        theirs.friends = theirs.friends.filter((x) => x !== myId);
+        theirs.outgoing = theirs.outgoing.filter((x) => x.id !== myId);
+        theirs.incoming = theirs.incoming.filter((x) => x.id !== myId);
+
+        await Promise.all([
+          db.set('f:' + myId, mine),
+          db.set('f:' + targetId, theirs),
+        ]);
+        json(res, 200, { ok: true });
         return;
       }
 
