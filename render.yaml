@@ -6,9 +6,17 @@ services:
     startCommand: npm start
     healthCheckPath: /health
     envVars:
-      - key: DATABASE_URL   # paste your Postgres connection string
+      - key: DATABASE_URL           # PostgreSQL connection string
         sync: false
-      - key: CORS_ORIGIN    # your Vercel URL, e.g. https://chesser.vercel.app
+      - key: CORS_ORIGIN            # Allowed frontend origin (or same Render URL)
+        sync: false
+      - key: PUBLIC_URL             # Public Render URL, e.g. https://chesser-server.onrender.com
+        sync: false
+      - key: SESSION_SECRET         # Strong random secret for signed sessions
+        generateValue: true
+      - key: GOOGLE_CLIENT_ID       # Optional: Google OAuth 2.0 Client ID (free)
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET   # Optional: Google OAuth 2.0 Client Secret
         sync: false
       - key: PGSSL
         value: "1"

@@ -81,8 +81,9 @@ function updateRequestBadge(): void {
   badge.hidden = n === 0;
 }
 
-function statusMeta(st: 'online' | 'in-match' | 'offline'): { label: string; cls: string } {
+function statusMeta(st: 'online' | 'searching' | 'in-match' | 'offline'): { label: string; cls: string } {
   if (st === 'online') return { label: 'Online', cls: 'st-on' };
+  if (st === 'searching') return { label: 'Searching', cls: 'st-play' };
   if (st === 'in-match') return { label: 'In Match', cls: 'st-play' };
   return { label: 'Offline', cls: 'st-off' };
 }

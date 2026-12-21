@@ -1,11 +1,22 @@
-// CHESSER server: HTTP (guest profiles, leaderboard) + WebSocket (rooms, moves, chat).
-// Server-authoritative: every move is validated by the shared rules engine using the SERVER clock.
-import http, { IncomingMessage, ServerResponse } from 'http';
-import crypto from 'crypto';
+// CHESSER Authoritative Multiplayer Server
+// HTTP (guest & Google auth, profiles, leaderboard, friends, invites, DMs, matches/replays, static web)
+// + WebSocket /ws (rooms, adaptive matchmaking, Classic & Chesser Supreme, freeze/reprieve, sync, chat).
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http, { IncomingMessage, ServerResponse } from 'node:http';
+import path from 'node:path';
 import { WebSocket, WebSocketServer, RawData } from 'ws';
+import { evaluateAtmosphere, type AtmospherePhase } from '../shared/atmosphere';
+import { freshCombos, recordComboMove, type MatchCombos } from '../shared/combo';
+import { fresh, resolveSupremeFreezeEnd, sqn, tryMove } from '../shared/engine';
 import {
-  AVATAR_IDS,
-  AvatarId,
+  captureReplayFrame,
+  createInitialReplayFrame,
+  type MatchReplayRecord,
+  type ReplayEventTag,
+  type ReplayFrame,
+} from '../shared/replay';
+import {
   ClientMsg,
   Color,
   FriendEntry,
@@ -13,11 +24,13 @@ import {
   FriendStatus,
   FriendsListResponse,
   GameEndReason,
+  GameMode,
   GameState,
   GuestCreateResponse,
   LastMoveInfo,
   LeaderboardResponse,
   LeaderboardRow,
+  NM,
   PlayerLite,
   PlayerPublic,
   RatingChange,
@@ -27,15 +40,26 @@ import {
   isAvatarId,
   isPromoPiece,
 } from '../shared/types';
-import { fresh, tryMove } from '../shared/engine';
+import {
+  createGuestAccount,
+  randomHex,
+  sanitizeName,
+  verifyGuestCredentials,
+  verifyPersistentSession,
+} from './auth';
+import { openDb, type PlayerRecord } from './db';
 import * as G from './glicko';
-import { openStore } from './store';
+import {
+  MatchQueue,
+  MoveDeduplicator,
+  normalizeCooldown,
+  normalizeGameMode,
+} from './matchmaking';
+import { extractBearerToken, handleSocialAndAuthRoutes } from './social';
 
-const CD = 1000;
-const GRACE = 60000;
+const GRACE_MS = Number(process.env.RECONNECT_GRACE_MS) || 60000;
 const MIN_RATED_MOVES = 6;
 const PAIR_LIMIT = 5;
-const QUEUE_RANGE = 250;
 const ALPHA = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
 interface AuthedWebSocket extends WebSocket {
@@ -43,30 +67,11 @@ interface AuthedWebSocket extends WebSocket {
   rate?: number[];
 }
 
-interface StoredPlayer {
-  id: string;
-  name: string;
-  avatar: AvatarId;
-  rating: number;
-  rd: number;
-  peak: number;
-  ranked: number;
-  games: number;
-  wins: number;
-  losses: number;
-  draws: number;
-  captures: number;
-  dur: number;
-  recent: RecentMatch[];
-  created: number;
-  last: number;
-}
-
 interface Seat {
   id: string;
   ws: AuthedWebSocket | null;
   name: string;
-  avatar: AvatarId;
+  avatar: PlayerRecord['avatar'];
   rating: number;
   chat: number[];
   color?: Color;
@@ -76,7 +81,7 @@ interface Seat {
 interface ChatRecord {
   t: 'chat';
   from: string;
-  avatar: AvatarId;
+  avatar: PlayerRecord['avatar'];
   id: string;
   text: string;
   ts: number;
@@ -85,46 +90,26 @@ interface ChatRecord {
 interface Room {
   code: string;
   ranked: boolean;
+  mode: GameMode;
+  cdMs: number;
   seats: Seat[];
   status: 'wait' | 'play' | 'over';
   chat: ChatRecord[];
   rm: Set<string>;
+  seq: number;
   S?: GameState | null;
+  combos: MatchCombos;
+  atmo: AtmospherePhase;
+  replayFrames: ReplayFrame[];
+  freezeTimer?: ReturnType<typeof setTimeout>;
+  bothDcTimer?: ReturnType<typeof setTimeout>;
   swap?: boolean;
   flip?: boolean;
 }
 
-interface QueueEntry {
-  id: string;
-  ws: AuthedWebSocket;
-  rating: number;
-}
+const clean = (s: unknown, n: number): string => sanitizeName(s, n);
 
-interface StoredFriendReq {
-  id: string;
-  ts: number;
-}
-
-interface StoredFriends {
-  friends: string[];
-  incoming: StoredFriendReq[];
-  outgoing: StoredFriendReq[];
-}
-
-const emptyFriends = (): StoredFriends => ({ friends: [], incoming: [], outgoing: [] });
-
-const hashSecret = (s: string): string =>
-  crypto.createHash('sha256').update(s).digest('hex');
-
-const rid = (n: number): string => crypto.randomBytes(n).toString('hex');
-
-const clean = (s: unknown, n: number): string =>
-  String(s ?? '')
-    .replace(/[\u0000-\u001f<>&"'`]/g, '')
-    .trim()
-    .slice(0, n);
-
-const pub = (p: StoredPlayer): PlayerPublic => ({
+const pub = (p: PlayerRecord): PlayerPublic => ({
   id: p.id,
   name: p.name,
   avatar: p.avatar,
@@ -143,35 +128,16 @@ const pub = (p: StoredPlayer): PlayerPublic => ({
   created: p.created,
 });
 
-const lite = (p: StoredPlayer): PlayerLite => {
+const lite = (p: PlayerRecord): PlayerLite => {
   const { recent: _recent, ...rest } = pub(p);
   return rest;
 };
-
-const newPlayer = (name: unknown, avatar: unknown): StoredPlayer => ({
-  id: rid(6),
-  name: clean(name, 16) || 'Guest' + rid(2),
-  avatar: isAvatarId(avatar) ? avatar : AVATAR_IDS[0],
-  rating: G.INIT.rating,
-  rd: G.INIT.rd,
-  peak: G.INIT.rating,
-  ranked: 0,
-  games: 0,
-  wins: 0,
-  losses: 0,
-  draws: 0,
-  captures: 0,
-  dur: 0,
-  recent: [],
-  created: Date.now(),
-  last: Date.now(),
-});
 
 const json = (res: ServerResponse, code: number, payload: unknown): void => {
   res.writeHead(code, {
     'content-type': 'application/json',
     'access-control-allow-origin': process.env.CORS_ORIGIN || '*',
-    'access-control-allow-headers': 'content-type',
+    'access-control-allow-headers': 'content-type,authorization',
     'access-control-allow-methods': 'GET,POST,PATCH,OPTIONS',
   });
   res.end(JSON.stringify(payload));
@@ -182,7 +148,7 @@ const readBody = (req: IncomingMessage): Promise<Record<string, unknown>> =>
     let d = '';
     req.on('data', (chunk: Buffer | string) => {
       d += chunk.toString();
-      if (d.length > 4096) req.destroy();
+      if (d.length > 16384) req.destroy();
     });
     req.on('end', () => {
       try {
@@ -204,347 +170,160 @@ const out = (ws: AuthedWebSocket | null | undefined, msg: ServerMsg): void => {
   }
 };
 
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json; charset=utf-8',
+  '.woff2': 'font/woff2',
+};
+
+function findWebDistDir(): string | null {
+  const candidates = [
+    path.resolve(process.cwd(), 'dist', 'web'),
+    path.resolve(__dirname, '..', '..', 'web'),
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, 'index.html'))) return dir;
+  }
+  return null;
+}
+
+function tryServeStatic(webDir: string | null, reqPath: string, res: ServerResponse): boolean {
+  if (!webDir) return false;
+  if (reqPath.startsWith('/api/') || reqPath === '/ws') return false;
+  const rel = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
+  const safePath = path.resolve(webDir, rel);
+  if (!safePath.startsWith(webDir)) return false;
+
+  const target =
+    fs.existsSync(safePath) && fs.statSync(safePath).isFile()
+      ? safePath
+      : !path.extname(rel)
+        ? path.join(webDir, 'index.html')
+        : null;
+  if (!target || !fs.existsSync(target)) return false;
+
+  const ext = path.extname(target).toLowerCase();
+  res.writeHead(200, {
+    'content-type': MIME[ext] || 'application/octet-stream',
+    'cache-control': ext === '.html' ? 'no-cache' : 'public, max-age=86400',
+  });
+  fs.createReadStream(target).pipe(res);
+  return true;
+}
+
 async function main(): Promise<void> {
-  const db = await openStore();
+  const db = await openDb();
+  const webDir = findWebDistDir();
   const rooms = new Map<string, Room>();
   const byPlayer = new Map<string, string>();
   const socks = new Map<string, AuthedWebSocket>();
-  let queue: QueueEntry[] = [];
+  const blockedCache = new Map<string, Set<string>>();
+  const matchQueue = new MatchQueue();
+  const moveDedup = new MoveDeduplicator(64);
+  const httpRate = new Map<string, number[]>();
 
-  const auth = async (id: unknown, secret: unknown): Promise<boolean> => {
-    if (typeof id !== 'string' || typeof secret !== 'string' || !id || !secret) {
-      return false;
+  // Preload block sets for fast matchmaking compatibility checks
+  for (const p of await db.listPlayers()) {
+    if (p.blockedIds?.length) blockedCache.set(p.id, new Set(p.blockedIds));
+  }
+
+  const isBlockedPair = (aId: string, bId: string): boolean =>
+    Boolean(blockedCache.get(aId)?.has(bId) || blockedCache.get(bId)?.has(aId));
+
+  const authenticate = async (creds: {
+    id?: unknown;
+    secret?: unknown;
+    token?: unknown;
+  }): Promise<string | null> => {
+    if (typeof creds.token === 'string' && creds.token) {
+      const pid = await verifyPersistentSession(db, creds.token);
+      if (pid) return pid;
     }
-    const h = await db.get<string>('s:' + id);
-    return !!(h && h === hashSecret(secret));
+    if (typeof creds.id === 'string' && typeof creds.secret === 'string') {
+      const ok = await verifyGuestCredentials(db, creds.id, creds.secret);
+      if (ok) return creds.id;
+    }
+    return null;
   };
 
-  const server = http.createServer(async (req, res) => {
-    try {
-      const u = new URL(req.url || '/', 'http://x');
-
-      if (req.method === 'OPTIONS') {
-        json(res, 204, {});
-        return;
-      }
-
-      if (u.pathname === '/health' && req.method === 'GET') {
-        json(res, 200, { ok: 1 });
-        return;
-      }
-
-      if (u.pathname === '/api/time' && req.method === 'GET') {
-        const serverNow = Date.now();
-        json(res, 200, { serverNow, utcDay: new Date(serverNow).toISOString().slice(0, 10) });
-        return;
-      }
-
-      if (u.pathname === '/api/guest' && req.method === 'POST') {
-        const b = await readBody(req);
-        const p = newPlayer(b.name, b.avatar);
-        const secret = rid(16);
-        await db.set('p:' + p.id, p);
-        await db.set('s:' + p.id, hashSecret(secret));
-        const response: GuestCreateResponse = { id: p.id, secret, profile: pub(p) };
-        json(res, 200, response);
-        return;
-      }
-
-      if (u.pathname === '/api/guest' && req.method === 'PATCH') {
-        const b = await readBody(req);
-        if (!(await auth(b.id, b.secret))) {
-          json(res, 403, { error: 'auth' });
-          return;
-        }
-        const id = b.id as string;
-        const p = await db.get<StoredPlayer>('p:' + id);
-        if (!p) {
-          json(res, 404, { error: 'not found' });
-          return;
-        }
-        if (b.name !== undefined) {
-          p.name = clean(b.name, 16) || p.name;
-        }
-        if (isAvatarId(b.avatar)) {
-          p.avatar = b.avatar;
-        }
-        await db.set('p:' + p.id, p);
-        json(res, 200, pub(p));
-        return;
-      }
-
-      if (u.pathname === '/api/leaderboard' && req.method === 'GET') {
-        const all = (await db.list<StoredPlayer>('p:')).filter((p) => p.ranked > 0);
-        const sortKey: 'rating' | 'peak' =
-          u.searchParams.get('sort') === 'peak' ? 'peak' : 'rating';
-        all.sort((a, b) => b[sortKey] - a[sortKey] || b.ranked - a.ranked);
-
-        const rankedAll: Array<StoredPlayer & { rank: number }> = all.map((p, idx) => ({
-          ...p,
-          rank: idx + 1,
-        }));
-
-        const q = clean(u.searchParams.get('q'), 16).toLowerCase();
-        const filtered = q
-          ? rankedAll.filter((p) => p.name.toLowerCase().includes(q))
-          : rankedAll;
-
-        const rawSize = Number(u.searchParams.get('size')) || 25;
-        const size = Math.max(1, Math.min(100, rawSize));
-        const rawPage = Number(u.searchParams.get('page')) || 0;
-        const page = Math.max(0, rawPage);
-        const meId = u.searchParams.get('me');
-        const mi = meId ? rankedAll.findIndex((p) => p.id === meId) : -1;
-
-        const rows: LeaderboardRow[] = filtered
-          .slice(page * size, page * size + size)
-          .map((p) => ({
-            rank: p.rank,
-            ...lite(p),
-          }));
-
-        const payload: LeaderboardResponse = {
-          total: filtered.length,
-          page,
-          size,
-          sort: sortKey,
-          rows,
-          me:
-            mi < 0
-              ? null
-              : {
-                  rank: mi + 1,
-                  pointsToNextRank:
-                    mi > 0 ? Math.ceil(rankedAll[mi - 1][sortKey] - rankedAll[mi][sortKey]) : 0,
-                },
-        };
-        json(res, 200, payload);
-        return;
-      }
-
-      const m = u.pathname.match(/^\/api\/player\/(\w+)$/);
-      if (m && req.method === 'GET') {
-        const p = await db.get<StoredPlayer>('p:' + m[1]);
-        if (p) {
-          json(res, 200, pub(p));
-        } else {
-          json(res, 404, { error: 'not found' });
-        }
-        return;
-      }
-
-      const loadFriends = async (pid: string): Promise<StoredFriends> => {
-        const cur = await db.get<StoredFriends>('f:' + pid);
-        return cur
-          ? {
-              friends: Array.isArray(cur.friends) ? cur.friends : [],
-              incoming: Array.isArray(cur.incoming) ? cur.incoming : [],
-              outgoing: Array.isArray(cur.outgoing) ? cur.outgoing : [],
-            }
-          : emptyFriends();
-      };
-
-      const friendStatus = (fid: string): FriendStatus => {
-        const r = roomOf(fid);
-        if (r && r.status === 'play') return 'in-match';
-        return socks.has(fid) ? 'online' : 'offline';
-      };
-
-      if (u.pathname === '/api/friends' && req.method === 'GET') {
-        const id = u.searchParams.get('id');
-        const secret = u.searchParams.get('secret');
-        if (!(await auth(id, secret))) {
-          json(res, 403, { error: 'auth' });
-          return;
-        }
-        const f = await loadFriends(id!);
-        const friends: FriendEntry[] = [];
-        for (const fid of f.friends) {
-          const p = await db.get<StoredPlayer>('p:' + fid);
-          if (!p) continue;
-          friends.push({
-            id: p.id,
-            name: p.name,
-            avatar: p.avatar,
-            rating: Math.round(p.rating),
-            provisional: p.rd > 110 || p.ranked < 10,
-            status: friendStatus(p.id),
-          });
-        }
-        const incoming: FriendRequestEntry[] = [];
-        for (const reqItem of f.incoming) {
-          const p = await db.get<StoredPlayer>('p:' + reqItem.id);
-          if (!p) continue;
-          incoming.push({
-            id: p.id,
-            name: p.name,
-            avatar: p.avatar,
-            rating: Math.round(p.rating),
-            direction: 'in',
-            ts: reqItem.ts,
-          });
-        }
-        const outgoing: FriendRequestEntry[] = [];
-        for (const reqItem of f.outgoing) {
-          const p = await db.get<StoredPlayer>('p:' + reqItem.id);
-          if (!p) continue;
-          outgoing.push({
-            id: p.id,
-            name: p.name,
-            avatar: p.avatar,
-            rating: Math.round(p.rating),
-            direction: 'out',
-            ts: reqItem.ts,
-          });
-        }
-        const payload: FriendsListResponse = { friends, incoming, outgoing };
-        json(res, 200, payload);
-        return;
-      }
-
-      if (u.pathname === '/api/friends/request' && req.method === 'POST') {
-        const b = await readBody(req);
-        if (!(await auth(b.id, b.secret))) {
-          json(res, 403, { error: 'auth' });
-          return;
-        }
-        const myId = b.id as string;
-        const targetRaw = clean(b.target, 24);
-        if (!targetRaw) {
-          json(res, 400, { error: 'Enter a player username or ID' });
-          return;
-        }
-
-        // Lookup by exact ID first, then case-insensitive username
-        let targetPlayer = await db.get<StoredPlayer>('p:' + targetRaw);
-        if (!targetPlayer) {
-          const allPlayers = await db.list<StoredPlayer>('p:');
-          const lower = targetRaw.toLowerCase();
-          targetPlayer =
-            allPlayers.find((p) => p.name.toLowerCase() === lower && p.id !== myId) ?? null;
-        }
-        if (!targetPlayer) {
-          json(res, 404, { error: 'Player not found' });
-          return;
-        }
-        if (targetPlayer.id === myId) {
-          json(res, 400, { error: 'You cannot add yourself' });
-          return;
-        }
-
-        const mine = await loadFriends(myId);
-        const theirs = await loadFriends(targetPlayer.id);
-
-        if (mine.friends.includes(targetPlayer.id)) {
-          json(res, 409, { error: 'Already friends' });
-          return;
-        }
-        if (mine.outgoing.some((x) => x.id === targetPlayer!.id)) {
-          json(res, 409, { error: 'Friend request already sent' });
-          return;
-        }
-
-        // If they already sent us a request, accept automatically!
-        if (mine.incoming.some((x) => x.id === targetPlayer!.id)) {
-          mine.incoming = mine.incoming.filter((x) => x.id !== targetPlayer!.id);
-          theirs.outgoing = theirs.outgoing.filter((x) => x.id !== myId);
-          if (!mine.friends.includes(targetPlayer.id)) mine.friends.push(targetPlayer.id);
-          if (!theirs.friends.includes(myId)) theirs.friends.push(myId);
-          await Promise.all([
-            db.set('f:' + myId, mine),
-            db.set('f:' + targetPlayer.id, theirs),
-          ]);
-          json(res, 200, { ok: true, accepted: true, name: targetPlayer.name });
-          return;
-        }
-
-        const ts = Date.now();
-        mine.outgoing.push({ id: targetPlayer.id, ts });
-        theirs.incoming.push({ id: myId, ts });
-        await Promise.all([
-          db.set('f:' + myId, mine),
-          db.set('f:' + targetPlayer.id, theirs),
-        ]);
-        json(res, 200, { ok: true, accepted: false, name: targetPlayer.name });
-        return;
-      }
-
-      if (u.pathname === '/api/friends/respond' && req.method === 'POST') {
-        const b = await readBody(req);
-        if (!(await auth(b.id, b.secret))) {
-          json(res, 403, { error: 'auth' });
-          return;
-        }
-        const myId = b.id as string;
-        const targetId = clean(b.targetId, 24);
-        const accept = Boolean(b.accept);
-        const mine = await loadFriends(myId);
-        const theirs = await loadFriends(targetId);
-
-        const hadReq = mine.incoming.some((x) => x.id === targetId);
-        if (!hadReq) {
-          json(res, 404, { error: 'Request not found' });
-          return;
-        }
-        mine.incoming = mine.incoming.filter((x) => x.id !== targetId);
-        theirs.outgoing = theirs.outgoing.filter((x) => x.id !== myId);
-
-        if (accept) {
-          if (!mine.friends.includes(targetId)) mine.friends.push(targetId);
-          if (!theirs.friends.includes(myId)) theirs.friends.push(myId);
-        }
-        await Promise.all([
-          db.set('f:' + myId, mine),
-          db.set('f:' + targetId, theirs),
-        ]);
-        json(res, 200, { ok: true, accepted: accept });
-        return;
-      }
-
-      if (u.pathname === '/api/friends/remove' && req.method === 'POST') {
-        const b = await readBody(req);
-        if (!(await auth(b.id, b.secret))) {
-          json(res, 403, { error: 'auth' });
-          return;
-        }
-        const myId = b.id as string;
-        const targetId = clean(b.targetId, 24);
-        const mine = await loadFriends(myId);
-        const theirs = await loadFriends(targetId);
-
-        mine.friends = mine.friends.filter((x) => x !== targetId);
-        mine.outgoing = mine.outgoing.filter((x) => x.id !== targetId);
-        mine.incoming = mine.incoming.filter((x) => x.id !== targetId);
-        theirs.friends = theirs.friends.filter((x) => x !== myId);
-        theirs.outgoing = theirs.outgoing.filter((x) => x.id !== myId);
-        theirs.incoming = theirs.incoming.filter((x) => x.id !== myId);
-
-        await Promise.all([
-          db.set('f:' + myId, mine),
-          db.set('f:' + targetId, theirs),
-        ]);
-        json(res, 200, { ok: true });
-        return;
-      }
-
-      json(res, 404, { error: 'not found' });
-    } catch (e) {
-      console.error(e);
-      json(res, 500, { error: 'server' });
+  const notifyPlayer = (playerId: string, payload: Record<string, unknown>): void => {
+    const ws = socks.get(playerId);
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(payload));
     }
-  });
+  };
 
-  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4096 });
-
-  const seatOf = (r: Room, id: string): Seat | undefined =>
-    r.seats.find((s) => s.id === id);
-
-  const other = (r: Room, id: string): Seat | undefined =>
-    r.seats.find((s) => s.id !== id);
-
+  const seatOf = (r: Room, id: string): Seat | undefined => r.seats.find((s) => s.id === id);
+  const other = (r: Room, id: string): Seat | undefined => r.seats.find((s) => s.id !== id);
   const roomOf = (id: string): Room | undefined => {
     const code = byPlayer.get(id);
     return code ? rooms.get(code) : undefined;
+  };
+
+  const presenceOf = (pid: string): FriendStatus => {
+    const r = roomOf(pid);
+    if (r && r.status === 'play') return 'in-match';
+    if (matchQueue.has(pid)) return 'searching';
+    return socks.has(pid) ? 'online' : 'offline';
+  };
+
+  const mkSeat = async (pid: string, ws: AuthedWebSocket | null): Promise<Seat | null> => {
+    const p = await db.getPlayer(pid);
+    if (!p) return null;
+    if (p.blockedIds?.length) blockedCache.set(p.id, new Set(p.blockedIds));
+    else blockedCache.delete(p.id);
+    return {
+      id: p.id,
+      ws,
+      name: p.name,
+      avatar: p.avatar,
+      rating: Math.round(p.rating),
+      chat: [],
+    };
+  };
+
+  const genRoomCode = (): string => {
+    let code: string;
+    do {
+      code = Array.from({ length: 5 }, () => ALPHA[crypto.randomInt(ALPHA.length)]).join('');
+    } while (rooms.has(code));
+    return code;
+  };
+
+  const createWaitingRoom = async (
+    hostId: string,
+    opts: { mode: GameMode; cdMs: number; ranked: boolean }
+  ): Promise<Room | null> => {
+    const existing = roomOf(hostId);
+    if (existing && existing.status !== 'over') return null;
+    const hostWs = socks.get(hostId) ?? null;
+    const hostSeat = await mkSeat(hostId, hostWs);
+    if (!hostSeat) return null;
+
+    const code = genRoomCode();
+    const room: Room = {
+      code,
+      ranked: opts.ranked,
+      mode: normalizeGameMode(opts.mode),
+      cdMs: normalizeCooldown(opts.cdMs),
+      seats: [hostSeat],
+      status: 'wait',
+      chat: [],
+      rm: new Set(),
+      seq: 0,
+      combos: freshCombos(),
+      atmo: 'calm',
+      replayFrames: [],
+    };
+    rooms.set(code, room);
+    byPlayer.set(hostId, code);
+    out(hostWs, { t: 'room', code, ranked: room.ranked, mode: room.mode, cdMs: room.cdMs });
+    return room;
   };
 
   const snap = (r: Room, s: Seat, last?: LastMoveInfo): ServerMsg => {
@@ -569,10 +348,24 @@ async function main(): Promise<void> {
         };
       }
     }
+    const fz = S.supreme?.freeze;
+    const supremeFreeze =
+      fz && fz.until > now
+        ? {
+            frozen: fz.frozen,
+            attacker: fz.attacker,
+            leftMs: Math.max(0, fz.until - now),
+            durMs: fz.durMs,
+            kingSq: fz.kingSq,
+          }
+        : null;
+
     return {
       t: 'state',
+      seq: r.seq,
       room: r.code,
       ranked: r.ranked,
+      mode: r.mode,
       you: s.color,
       serverNow: now,
       status: r.status,
@@ -593,6 +386,13 @@ async function main(): Promise<void> {
       why: S.why,
       elapsed: now - S.t0,
       last,
+      atmo: r.atmo,
+      combos: {
+        w: { count: r.combos.w.count, best: r.combos.w.best },
+        b: { count: r.combos.b.count, best: r.combos.b.best },
+      },
+      supremeFreeze,
+      lastReprieve: S.supreme?.lastReprieve ?? null,
       players,
     };
   };
@@ -603,28 +403,78 @@ async function main(): Promise<void> {
     }
   };
 
-  const mkSeat = async (ws: AuthedWebSocket): Promise<Seat | null> => {
-    if (!ws.pid) return null;
-    const p = await db.get<StoredPlayer>('p:' + ws.pid);
-    if (!p) return null;
-    return {
-      id: p.id,
-      ws,
-      name: p.name,
-      avatar: p.avatar,
-      rating: Math.round(p.rating),
-      chat: [],
-    };
+  const clearRoomTimers = (r: Room): void => {
+    if (r.freezeTimer) {
+      clearTimeout(r.freezeTimer);
+      r.freezeTimer = undefined;
+    }
+    if (r.bothDcTimer) {
+      clearTimeout(r.bothDcTimer);
+      r.bothDcTimer = undefined;
+    }
+    for (const s of r.seats) {
+      if (s.timer) {
+        clearTimeout(s.timer);
+        s.timer = undefined;
+      }
+    }
+  };
+
+  const scheduleSupremeFreezeEnd = (r: Room): void => {
+    if (r.freezeTimer) {
+      clearTimeout(r.freezeTimer);
+      r.freezeTimer = undefined;
+    }
+    const fz = r.S?.supreme?.freeze;
+    if (!fz || r.status !== 'play') return;
+    const delay = Math.max(20, fz.until - Date.now() + 15);
+    r.freezeTimer = setTimeout(() => {
+      void (async () => {
+        if (!r.S || r.status !== 'play') return;
+        const now = Date.now();
+        const outcome = resolveSupremeFreezeEnd(r.S, now);
+        if (outcome === 'none') return;
+        if (outcome === 'reprieve' && r.S.supreme?.lastReprieve) {
+          const lr = r.S.supreme.lastReprieve;
+          r.replayFrames.push(
+            captureReplayFrame(r.S, {
+              step: r.replayFrames.length,
+              now,
+              kind: 'reprieve',
+              c: lr.c,
+              from: lr.from,
+              to: lr.to,
+              label: `Royal Reprieve ${sqn(lr.from).toUpperCase()}→${sqn(lr.to).toUpperCase()}`,
+              atmo: r.atmo,
+              eventTag: 'reprieve',
+              eventText: `Royal Reprieve! King escaped to ${sqn(lr.to).toUpperCase()}`,
+            })
+          );
+        }
+        r.seq++;
+        bcast(r, (s) => snap(r, s));
+        if ((r.S.status as string) === 'over') {
+          await finish(r, r.S.winner, r.S.why ?? 'survival-ko');
+        }
+      })();
+    }, delay);
   };
 
   const startRoom = (r: Room): void => {
+    clearRoomTimers(r);
     const [a, b] = r.seats;
     const wFirst = r.swap ? !!r.flip : Math.random() < 0.5;
     a.color = wFirst ? 'w' : 'b';
     b.color = wFirst ? 'b' : 'w';
-    r.S = fresh(Date.now(), CD);
+    const now = Date.now();
+    r.S = fresh(now, r.cdMs, r.mode);
     r.status = 'play';
     r.rm = new Set();
+    r.seq = 1;
+    r.combos = freshCombos();
+    r.atmo = 'calm';
+    r.replayFrames = [createInitialReplayFrame(r.S)];
+    moveDedup.clearRoom(r.code);
     bcast(r, (s) => snap(r, s));
   };
 
@@ -638,117 +488,134 @@ async function main(): Promise<void> {
     r.S.status = 'over';
     r.S.winner = winner;
     r.S.why = why;
-    for (const s of r.seats) {
-      if (s.timer) clearTimeout(s.timer);
-    }
+    clearRoomTimers(r);
 
     const S = r.S;
-    const dur = Date.now() - S.t0;
+    const endTs = Date.now();
+    const dur = Math.max(1000, endTs - S.t0);
     const moves = S.hist.length;
+    const matchId = `m_${endTs.toString(36)}_${r.code.toLowerCase()}`;
 
-    const loaded = await Promise.all(
-      r.seats.map((s) => db.get<StoredPlayer>('p:' + s.id))
-    );
-    const by: Partial<Record<Color, { s: Seat; p: StoredPlayer }>> = {};
-    r.seats.forEach((s, i) => {
-      const p = loaded[i];
-      if (s.color && p) {
-        by[s.color] = { s, p };
-      }
-    });
-    if (!by.w || !by.b) return;
-    const byAll: Record<Color, { s: Seat; p: StoredPlayer }> = { w: by.w, b: by.b };
-
-    let rated = r.ranked && moves >= MIN_RATED_MOVES;
-    let voidWhy: string | null = r.ranked && !rated ? 'too few moves' : null;
-
-    if (rated) {
-      const pk = 'pair:' + r.seats.map((s) => s.id).sort().join(':');
-      const existing = (await db.get<number[]>(pk)) || [];
-      const recent = existing.filter((t) => Date.now() - t < 864e5);
-      if (recent.length >= PAIR_LIMIT) {
-        rated = false;
-        voidWhy = 'pair limit (24h)';
-      } else {
-        recent.push(Date.now());
-        await db.set(pk, recent);
-      }
-    }
-
-    const pre: Record<Color, G.GlickoRating> = {
-      w: G.prep(by.w.p),
-      b: G.prep(by.b.p),
-    };
     const ratings: Record<Color, RatingChange> = {
       w: { before: 0, after: 0, delta: 0, provisional: true },
       b: { before: 0, after: 0, delta: 0, provisional: true },
     };
+    let rated = r.ranked && moves >= MIN_RATED_MOVES;
+    let voidWhy: string | null = r.ranked && !rated ? 'too few moves' : null;
 
-    for (const c of ['w', 'b'] as const) {
-      const o: Color = c === 'w' ? 'b' : 'w';
-      const p = byAll[c].p;
-      const oppP = byAll[o].p;
-      const sc = winner ? (winner === c ? 1 : 0) : 0.5;
+    await db.withTransaction(async (tx) => {
+      const loaded = await Promise.all(r.seats.map((s) => tx.getPlayer(s.id)));
+      const by: Partial<Record<Color, { s: Seat; p: PlayerRecord }>> = {};
+      r.seats.forEach((s, i) => {
+        const p = loaded[i];
+        if (s.color && p) by[s.color] = { s, p };
+      });
+      if (!by.w || !by.b) return;
+      const byAll: Record<Color, { s: Seat; p: PlayerRecord }> = { w: by.w, b: by.b };
 
-      p.games++;
-      if (winner === c) p.wins++;
-      else if (!winner) p.draws++;
-      else p.losses++;
-
-      p.captures += S.cap[c].length;
-      p.dur += dur;
-
-      let delta = 0;
       if (rated) {
-        const next = G.update(pre[c], pre[o], sc);
-        delta = Math.round(next.rating) - Math.round(p.rating);
-        p.rating = next.rating;
-        p.rd = next.rd;
-        p.peak = Math.max(p.peak, p.rating);
-        p.ranked++;
-        p.last = Date.now();
+        const existing = await tx.getPairTimestamps(by.w.p.id, by.b.p.id);
+        const recent = existing.filter((t) => endTs - t < 864e5);
+        if (recent.length >= PAIR_LIMIT) {
+          rated = false;
+          voidWhy = 'pair limit (24h)';
+        } else {
+          recent.push(endTs);
+          await tx.savePairTimestamps(by.w.p.id, by.b.p.id, recent);
+        }
       }
 
-      const entry: RecentMatch = {
-        opp: oppP.name,
-        res: winner ? (winner === c ? 'W' : 'L') : 'D',
-        delta,
-        rated,
-        ranked: r.ranked,
+      const pre: Record<Color, G.GlickoRating> = {
+        w: G.prep(by.w.p),
+        b: G.prep(by.b.p),
+      };
+
+      for (const c of ['w', 'b'] as const) {
+        const o: Color = c === 'w' ? 'b' : 'w';
+        const p = byAll[c].p;
+        const oppP = byAll[o].p;
+        const sc = winner ? (winner === c ? 1 : 0) : 0.5;
+
+        p.games++;
+        if (winner === c) p.wins++;
+        else if (!winner) p.draws++;
+        else p.losses++;
+
+        p.captures += S.cap[c].length;
+        p.dur += dur;
+
+        let delta = 0;
+        if (rated) {
+          const next = G.update(pre[c], pre[o], sc);
+          delta = Math.round(next.rating) - Math.round(p.rating);
+          p.rating = next.rating;
+          p.rd = next.rd;
+          p.peak = Math.max(p.peak, p.rating);
+          p.ranked++;
+          p.last = endTs;
+        }
+
+        const entry: RecentMatch = {
+          opp: oppP.name,
+          res: winner ? (winner === c ? 'W' : 'L') : 'D',
+          delta,
+          rated,
+          ranked: r.ranked,
+          why,
+          ts: endTs,
+          durMs: dur,
+        };
+        p.recent = [entry, ...(p.recent || [])].slice(0, 30);
+
+        ratings[c] = {
+          before: Math.round(pre[c].rating),
+          after: Math.round(p.rating),
+          delta,
+          provisional: p.rd > 110 || p.ranked < 10,
+        };
+      }
+
+      await tx.savePlayer(by.w.p);
+      await tx.savePlayer(by.b.p);
+
+      const modeLabel = `${r.mode === 'supreme' ? 'Supreme' : 'Classic'} · ${r.ranked ? 'Ranked' : 'Casual'}`;
+      const replayObj: MatchReplayRecord = {
+        id: matchId,
+        white: by.w.p.name,
+        black: by.b.p.name,
+        mySide: 'w',
+        mode: r.mode,
+        modeLabel,
+        cdMs: r.cdMs,
+        winner,
         why,
-        ts: Date.now(),
         durMs: dur,
+        ts: endTs,
+        eloDelta: ratings.w.delta,
+        frames: r.replayFrames,
       };
-      p.recent = [entry, ...(p.recent || [])].slice(0, 30);
 
-      ratings[c] = {
-        before: Math.round(pre[c].rating),
-        after: Math.round(p.rating),
-        delta,
-        provisional: p.rd > 110 || p.ranked < 10,
-      };
-    }
-
-    await Promise.all([
-      db.set('p:' + by.w.p.id, by.w.p),
-      db.set('p:' + by.b.p.id, by.b.p),
-    ]);
-    await db.set('m:' + Date.now() + r.code, {
-      code: r.code,
-      ranked: r.ranked,
-      rated,
-      voidWhy,
-      winner,
-      why,
-      moves,
-      durMs: dur,
-      w: by.w.p.id,
-      b: by.b.p.id,
-      hist: S.hist,
+      await tx.saveMatch({
+        id: matchId,
+        mode: r.mode,
+        cdMs: r.cdMs,
+        ranked: r.ranked,
+        rated,
+        voidWhy,
+        winner,
+        why,
+        whiteId: by.w.p.id,
+        blackId: by.b.p.id,
+        durMs: dur,
+        ts: endTs,
+        replayJson: replayObj,
+      });
     });
 
+    r.seq++;
     bcast(r, () => ({
       t: 'over',
+      matchId,
       winner,
       why,
       rated,
@@ -764,6 +631,7 @@ async function main(): Promise<void> {
 
     setTimeout(() => {
       rooms.delete(r.code);
+      moveDedup.clearRoom(r.code);
       for (const s of r.seats) {
         if (byPlayer.get(s.id) === r.code) {
           byPlayer.delete(s.id);
@@ -772,101 +640,478 @@ async function main(): Promise<void> {
     }, 300000);
   };
 
+  const pairMatchedPlayers = async (aId: string, bId: string, opts: { mode: GameMode; cdMs: number; ranked: boolean }): Promise<void> => {
+    const wsA = socks.get(aId);
+    const wsB = socks.get(bId);
+    if (!wsA || wsA.readyState !== WebSocket.OPEN || !wsB || wsB.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    const room = await createWaitingRoom(aId, opts);
+    if (!room) return;
+    const seatB = await mkSeat(bId, wsB);
+    if (!seatB) {
+      rooms.delete(room.code);
+      byPlayer.delete(aId);
+      return;
+    }
+    room.seats.push(seatB);
+    byPlayer.set(bId, room.code);
+    out(wsB, { t: 'room', code: room.code, ranked: room.ranked, mode: room.mode, cdMs: room.cdMs });
+    startRoom(room);
+  };
+
+  // Periodic adaptive Elo matchmaking sweep (matches players as their Elo range widens)
+  const sweepTimer = setInterval(() => {
+    const pairs = matchQueue.sweep(Date.now(), isBlockedPair);
+    for (const [a, b] of pairs) {
+      void pairMatchedPlayers(a.id, b.id, { mode: a.mode, cdMs: a.cdMs, ranked: a.ranked });
+    }
+  }, 2000);
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const u = new URL(req.url || '/', 'http://x');
+
+      if (req.method === 'OPTIONS') {
+        json(res, 204, {});
+        return;
+      }
+
+      // Basic per-IP HTTP rate limiting for API endpoints (120 req / 10s)
+      if (u.pathname.startsWith('/api/')) {
+        const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'local')
+          .split(',')[0]
+          .trim();
+        const now = Date.now();
+        const hits = (httpRate.get(ip) || []).filter((t) => now - t < 10000);
+        if (hits.length >= 120) {
+          json(res, 429, { error: 'rate_limit' });
+          return;
+        }
+        hits.push(now);
+        httpRate.set(ip, hits);
+      }
+
+      if (u.pathname === '/health' && req.method === 'GET') {
+        json(res, 200, {
+          ok: 1,
+          db: db.kind,
+          rooms: rooms.size,
+          online: socks.size,
+          queued: matchQueue.size(),
+        });
+        return;
+      }
+
+      if (u.pathname === '/api/time' && req.method === 'GET') {
+        const serverNow = Date.now();
+        json(res, 200, { serverNow, utcDay: new Date(serverNow).toISOString().slice(0, 10) });
+        return;
+      }
+
+      // Delegate Phase 1 Auth, DM, Friend Invites, Block, and Matches/Replay routes to social.ts
+      const handledSocial = await handleSocialAndAuthRoutes({
+        req,
+        res,
+        u,
+        db,
+        readBody: () => readBody(req),
+        json,
+        authenticate,
+        notifyPlayer,
+        createInviteRoom: async (hostId, opts) => {
+          const room = await createWaitingRoom(hostId, opts);
+          return room ? room.code : null;
+        },
+        pubPlayer: pub,
+      });
+      if (handledSocial) {
+        // Refresh block cache if /api/block succeeded
+        if (u.pathname === '/api/block') {
+          for (const p of await db.listPlayers()) {
+            if (p.blockedIds?.length) blockedCache.set(p.id, new Set(p.blockedIds));
+            else blockedCache.delete(p.id);
+          }
+        }
+        return;
+      }
+
+      if (u.pathname === '/api/guest' && req.method === 'POST') {
+        const b = await readBody(req);
+        const { player, secret } = await createGuestAccount(db, b.name, b.avatar);
+        const response: GuestCreateResponse = { id: player.id, secret, profile: pub(player) };
+        json(res, 200, response);
+        return;
+      }
+
+      if (u.pathname === '/api/guest' && req.method === 'PATCH') {
+        const b = await readBody(req);
+        const token = extractBearerToken(req) || b.token;
+        const pid = await authenticate({ id: b.id, secret: b.secret, token });
+        if (!pid) {
+          json(res, 403, { error: 'auth' });
+          return;
+        }
+        const updated = await db.updatePlayer(pid, (p) => {
+          if (b.name !== undefined) p.name = clean(b.name, 16) || p.name;
+          if (isAvatarId(b.avatar)) p.avatar = b.avatar;
+          if (b.missionsJson && typeof b.missionsJson === 'object') {
+            p.missionsJson = b.missionsJson as Record<string, unknown>;
+          }
+          p.last = Date.now();
+          return p;
+        });
+        if (!updated) {
+          json(res, 404, { error: 'not found' });
+          return;
+        }
+        json(res, 200, pub(updated));
+        return;
+      }
+
+      if (u.pathname === '/api/leaderboard' && req.method === 'GET') {
+        const all = (await db.listPlayers()).filter((p) => p.ranked > 0);
+        const sortKey: 'rating' | 'peak' =
+          u.searchParams.get('sort') === 'peak' ? 'peak' : 'rating';
+        all.sort((a, b) => b[sortKey] - a[sortKey] || b.ranked - a.ranked);
+
+        const rankedAll = all.map((p, idx) => ({ ...p, rank: idx + 1 }));
+        const q = clean(u.searchParams.get('q'), 16).toLowerCase();
+        const filtered = q
+          ? rankedAll.filter((p) => p.name.toLowerCase().includes(q))
+          : rankedAll;
+
+        const rawSize = Number(u.searchParams.get('size')) || 25;
+        const size = Math.max(1, Math.min(100, rawSize));
+        const rawPage = Number(u.searchParams.get('page')) || 0;
+        const page = Math.max(0, rawPage);
+        const meId = u.searchParams.get('me');
+        const mi = meId ? rankedAll.findIndex((p) => p.id === meId) : -1;
+
+        const rows: LeaderboardRow[] = filtered
+          .slice(page * size, page * size + size)
+          .map((p) => ({ rank: p.rank, ...lite(p) }));
+
+        const payload: LeaderboardResponse = {
+          total: filtered.length,
+          page,
+          size,
+          sort: sortKey,
+          rows,
+          me:
+            mi < 0
+              ? null
+              : {
+                  rank: mi + 1,
+                  pointsToNextRank:
+                    mi > 0 ? Math.max(1, Math.round(rankedAll[mi - 1].rating - rankedAll[mi].rating)) : 0,
+                },
+        };
+        json(res, 200, payload);
+        return;
+      }
+
+      if (u.pathname.startsWith('/api/player/') && req.method === 'GET') {
+        const pid = clean(u.pathname.slice(12), 24);
+        const p = await db.getPlayer(pid);
+        if (!p) {
+          json(res, 404, { error: 'not found' });
+          return;
+        }
+        json(res, 200, pub(p));
+        return;
+      }
+
+      if (u.pathname === '/api/friends' && req.method === 'GET') {
+        const token = extractBearerToken(req) || u.searchParams.get('token') || undefined;
+        const myId = await authenticate({
+          id: u.searchParams.get('id') || undefined,
+          secret: u.searchParams.get('secret') || undefined,
+          token,
+        });
+        if (!myId) {
+          json(res, 403, { error: 'auth' });
+          return;
+        }
+        const f = await db.getFriendState(myId);
+        const friends: FriendEntry[] = [];
+        for (const fid of f.friends) {
+          const fp = await db.getPlayer(fid);
+          if (!fp) continue;
+          friends.push({
+            id: fp.id,
+            name: fp.name,
+            avatar: fp.avatar,
+            rating: Math.round(fp.rating),
+            provisional: fp.rd > 110 || fp.ranked < 10,
+            status: presenceOf(fp.id),
+          });
+        }
+        const incoming: FriendRequestEntry[] = [];
+        for (const rq of f.incoming) {
+          const fp = await db.getPlayer(rq.id);
+          if (!fp) continue;
+          incoming.push({
+            id: fp.id,
+            name: fp.name,
+            avatar: fp.avatar,
+            rating: Math.round(fp.rating),
+            direction: 'in',
+            ts: rq.ts,
+          });
+        }
+        const outgoing: FriendRequestEntry[] = [];
+        for (const rq of f.outgoing) {
+          const fp = await db.getPlayer(rq.id);
+          if (!fp) continue;
+          outgoing.push({
+            id: fp.id,
+            name: fp.name,
+            avatar: fp.avatar,
+            rating: Math.round(fp.rating),
+            direction: 'out',
+            ts: rq.ts,
+          });
+        }
+        const payload: FriendsListResponse = { friends, incoming, outgoing };
+        json(res, 200, payload);
+        return;
+      }
+
+      if (u.pathname === '/api/friends/request' && req.method === 'POST') {
+        const b = await readBody(req);
+        const token = extractBearerToken(req) || b.token;
+        const myId = await authenticate({ id: b.id, secret: b.secret, token });
+        if (!myId) {
+          json(res, 403, { error: 'auth' });
+          return;
+        }
+        const query = clean(b.target, 24);
+        if (!query) {
+          json(res, 400, { error: 'Enter a username or player ID' });
+          return;
+        }
+
+        let targetPlayer = await db.getPlayer(query);
+        if (!targetPlayer) {
+          const qLow = query.toLowerCase();
+          const all = await db.listPlayers();
+          targetPlayer = all.find((p) => p.name.toLowerCase() === qLow) || null;
+        }
+        if (!targetPlayer) {
+          json(res, 404, { error: 'Player not found' });
+          return;
+        }
+        if (targetPlayer.id === myId) {
+          json(res, 400, { error: 'You cannot add yourself as a friend' });
+          return;
+        }
+        if (isBlockedPair(myId, targetPlayer.id)) {
+          json(res, 403, { error: 'Cannot send request to this player' });
+          return;
+        }
+
+        const result = await db.withTransaction(async (tx) => {
+          const mine = await tx.getFriendState(myId);
+          const theirs = await tx.getFriendState(targetPlayer!.id);
+          if (mine.friends.includes(targetPlayer!.id)) {
+            return { code: 409, payload: { error: 'Already friends with this player' } };
+          }
+          if (mine.outgoing.some((x) => x.id === targetPlayer!.id)) {
+            return { code: 409, payload: { error: 'Friend request already sent' } };
+          }
+          if (mine.incoming.some((x) => x.id === targetPlayer!.id)) {
+            mine.incoming = mine.incoming.filter((x) => x.id !== targetPlayer!.id);
+            theirs.outgoing = theirs.outgoing.filter((x) => x.id !== myId);
+            if (!mine.friends.includes(targetPlayer!.id)) mine.friends.push(targetPlayer!.id);
+            if (!theirs.friends.includes(myId)) theirs.friends.push(myId);
+            await tx.saveFriendState(myId, mine);
+            await tx.saveFriendState(targetPlayer!.id, theirs);
+            return { code: 200, payload: { ok: true, accepted: true, name: targetPlayer!.name } };
+          }
+          const ts = Date.now();
+          mine.outgoing.push({ id: targetPlayer!.id, ts });
+          theirs.incoming.push({ id: myId, ts });
+          await tx.saveFriendState(myId, mine);
+          await tx.saveFriendState(targetPlayer!.id, theirs);
+          return { code: 200, payload: { ok: true, accepted: false, name: targetPlayer!.name } };
+        });
+
+        json(res, result.code, result.payload);
+        return;
+      }
+
+      if (u.pathname === '/api/friends/respond' && req.method === 'POST') {
+        const b = await readBody(req);
+        const token = extractBearerToken(req) || b.token;
+        const myId = await authenticate({ id: b.id, secret: b.secret, token });
+        if (!myId) {
+          json(res, 403, { error: 'auth' });
+          return;
+        }
+        const targetId = clean(b.targetId, 24);
+        const accept = Boolean(b.accept);
+
+        const result = await db.withTransaction(async (tx) => {
+          const mine = await tx.getFriendState(myId);
+          const theirs = await tx.getFriendState(targetId);
+          if (!mine.incoming.some((x) => x.id === targetId)) {
+            return { code: 404, payload: { error: 'Request not found' } };
+          }
+          mine.incoming = mine.incoming.filter((x) => x.id !== targetId);
+          theirs.outgoing = theirs.outgoing.filter((x) => x.id !== myId);
+          if (accept) {
+            if (!mine.friends.includes(targetId)) mine.friends.push(targetId);
+            if (!theirs.friends.includes(myId)) theirs.friends.push(myId);
+          }
+          await tx.saveFriendState(myId, mine);
+          await tx.saveFriendState(targetId, theirs);
+          return { code: 200, payload: { ok: true, accepted: accept } };
+        });
+
+        json(res, result.code, result.payload);
+        return;
+      }
+
+      if (u.pathname === '/api/friends/remove' && req.method === 'POST') {
+        const b = await readBody(req);
+        const token = extractBearerToken(req) || b.token;
+        const myId = await authenticate({ id: b.id, secret: b.secret, token });
+        if (!myId) {
+          json(res, 403, { error: 'auth' });
+          return;
+        }
+        const targetId = clean(b.targetId, 24);
+
+        await db.withTransaction(async (tx) => {
+          const mine = await tx.getFriendState(myId);
+          const theirs = await tx.getFriendState(targetId);
+          mine.friends = mine.friends.filter((x) => x !== targetId);
+          mine.outgoing = mine.outgoing.filter((x) => x.id !== targetId);
+          mine.incoming = mine.incoming.filter((x) => x.id !== targetId);
+          theirs.friends = theirs.friends.filter((x) => x !== myId);
+          theirs.outgoing = theirs.outgoing.filter((x) => x.id !== myId);
+          theirs.incoming = theirs.incoming.filter((x) => x.id !== myId);
+          await tx.saveFriendState(myId, mine);
+          await tx.saveFriendState(targetId, theirs);
+        });
+        json(res, 200, { ok: true });
+        return;
+      }
+
+      // Serve built static frontend on Render when not an API path
+      if (req.method === 'GET' && tryServeStatic(webDir, u.pathname, res)) {
+        return;
+      }
+
+      json(res, 404, { error: 'not found' });
+    } catch (e) {
+      console.error(e);
+      json(res, 500, { error: 'server' });
+    }
+  });
+
+  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4096 });
+
   const handle = async (ws: AuthedWebSocket, m: ClientMsg): Promise<void> => {
+    if (m.t === 'ping') {
+      out(ws, { t: 'pong', serverNow: Date.now(), ts: m.ts });
+      return;
+    }
+
     if (m.t === 'hello') {
-      if (!(await auth(m.id, m.secret))) {
+      const pid = await authenticate({ id: m.id, secret: m.secret, token: m.token });
+      if (!pid) {
         out(ws, { t: 'error', error: 'auth' });
         return;
       }
-      const p = await db.get<StoredPlayer>('p:' + m.id);
+      const p = await db.getPlayer(pid);
       if (!p) {
         out(ws, { t: 'error', error: 'auth' });
         return;
       }
-      ws.pid = m.id;
-      const old = socks.get(m.id);
+      ws.pid = pid;
+      const old = socks.get(pid);
       if (old && old !== ws) {
         old.pid = null;
         old.close();
       }
-      socks.set(m.id, ws);
-      out(ws, { t: 'hello', you: pub(p) });
+      socks.set(pid, ws);
+      out(ws, { t: 'hello', you: pub(p), isGuest: p.isGuest });
 
-      const r = roomOf(m.id);
+      // Restore interrupted match session cleanly if player is in an active room
+      const r = roomOf(pid);
       if (r) {
-        const s = seatOf(r, m.id);
+        const s = seatOf(r, pid);
         if (s) {
           s.ws = ws;
-          if (s.timer) clearTimeout(s.timer);
+          if (s.timer) {
+            clearTimeout(s.timer);
+            s.timer = undefined;
+          }
+          if (r.bothDcTimer) {
+            clearTimeout(r.bothDcTimer);
+            r.bothDcTimer = undefined;
+          }
           if (r.S) out(ws, snap(r, s));
         }
-        const o = other(r, m.id);
+        const o = other(r, pid);
         if (o) out(o.ws, { t: 'opp', online: true });
       }
       return;
     }
 
-    if (!ws.pid) return;
+    if (!ws.pid) {
+      out(ws, { t: 'error', error: 'auth' });
+      return;
+    }
     const id = ws.pid;
     const r = roomOf(id);
     const seat = r ? seatOf(r, id) : undefined;
 
-    if (m.t === 'create' || m.t === 'queue') {
+    if (m.t === 'create') {
       if (r && r.status !== 'over') {
         out(ws, { t: 'error', error: 'already in a room' });
         return;
       }
-      let ranked = m.t === 'create' ? !!m.ranked : true;
-      let pair: QueueEntry | undefined;
-
-      if (m.t === 'queue') {
-        const p = await db.get<StoredPlayer>('p:' + id);
-        if (!p) return;
-        queue = queue.filter((q) => q.id !== id && q.ws.readyState === WebSocket.OPEN);
-        const match = queue.find((q) => Math.abs(q.rating - p.rating) <= QUEUE_RANGE);
-        if (!match) {
-          queue.push({ id, ws, rating: p.rating });
-          out(ws, { t: 'queued' });
-          return;
-        }
-        queue = queue.filter((x) => x !== match);
-        ranked = true;
-        pair = match;
-      }
-
-      const hostSeat = await mkSeat(ws);
-      if (!hostSeat) return;
-
-      let code: string;
-      do {
-        code = Array.from({ length: 5 }, () => ALPHA[crypto.randomInt(ALPHA.length)]).join('');
-      } while (rooms.has(code));
-
-      const room: Room = {
-        code,
-        ranked,
-        seats: [hostSeat],
-        status: 'wait',
-        chat: [],
-        rm: new Set(),
-      };
-      rooms.set(code, room);
-      byPlayer.set(id, code);
-      out(ws, { t: 'room', code, ranked: room.ranked });
-
-      if (pair) {
-        const pairSeat = await mkSeat(pair.ws);
-        if (pairSeat) {
-          room.seats.push(pairSeat);
-          byPlayer.set(pair.id, code);
-          startRoom(room);
-        }
+      matchQueue.remove(id);
+      const room = await createWaitingRoom(id, {
+        mode: normalizeGameMode(m.mode),
+        cdMs: normalizeCooldown(m.cdMs),
+        ranked: !!m.ranked,
+      });
+      if (!room) {
+        out(ws, { t: 'error', error: 'could not create room' });
       }
       return;
     }
 
+    if (m.t === 'queue') {
+      if (r && r.status !== 'over') {
+        out(ws, { t: 'error', error: 'already in a room' });
+        return;
+      }
+      const p = await db.getPlayer(id);
+      if (!p) return;
+      const mode = normalizeGameMode(m.mode);
+      const cdMs = normalizeCooldown(m.cdMs);
+      const ranked = m.ranked === undefined ? true : Boolean(m.ranked);
+
+      const matched = matchQueue.enqueue(
+        { id, rating: p.rating, mode, cdMs, ranked, joinedAt: Date.now() },
+        isBlockedPair
+      );
+      if (!matched) {
+        out(ws, { t: 'queued', mode, cdMs, ranked });
+        return;
+      }
+      const [e1, e2] = matched;
+      await pairMatchedPlayers(e1.id, e2.id, { mode, cdMs, ranked });
+      return;
+    }
+
     if (m.t === 'cancel') {
-      queue = queue.filter((q) => q.id !== id);
+      matchQueue.remove(id);
       if (r && r.status === 'wait') {
         rooms.delete(r.code);
         byPlayer.delete(id);
@@ -885,27 +1130,91 @@ async function main(): Promise<void> {
         out(ws, { t: 'error', error: 'room unavailable' });
         return;
       }
-      const joinSeat = await mkSeat(ws);
+      if (isBlockedPair(room.seats[0].id, id)) {
+        out(ws, { t: 'error', error: 'room unavailable' });
+        return;
+      }
+      matchQueue.remove(id);
+      const joinSeat = await mkSeat(id, ws);
       if (!joinSeat) return;
       room.seats.push(joinSeat);
       byPlayer.set(id, room.code);
+      out(ws, { t: 'room', code: room.code, ranked: room.ranked, mode: room.mode, cdMs: room.cdMs });
       startRoom(room);
       return;
     }
 
-    if (!r || !seat) return;
+    if (!r || !seat) {
+      out(ws, { t: 'error', error: 'not in room' });
+      return;
+    }
 
     if (m.t === 'move') {
       if (r.status !== 'play' || !r.S || !seat.color) return;
       const from = m.from | 0;
       const to = m.to | 0;
       if (from < 0 || from > 63 || to < 0 || to > 63) return;
-      const promo = isPromoPiece(m.promo) ? m.promo : undefined;
-      const res = tryMove(r.S, seat.color, from, to, Date.now(), promo);
-      if (!res.ok) {
-        out(ws, { t: 'reject', why: res.why, left: res.left });
+
+      // Reject duplicate/retried move packets so the same move can never apply twice
+      const dedupKey = moveDedup.makeKey(r.code, id);
+      if (moveDedup.checkAndRecord(dedupKey, m.clientMoveId)) {
+        out(ws, { t: 'reject', why: 'duplicate', clientMoveId: m.clientMoveId });
         return;
       }
+
+      const now = Date.now();
+      const hadFreeze = !!r.S.supreme?.freeze;
+      const promo = isPromoPiece(m.promo) ? m.promo : undefined;
+      const res = tryMove(r.S, seat.color, from, to, now, promo);
+      if (!res.ok) {
+        out(ws, { t: 'reject', why: res.why, left: res.left, clientMoveId: m.clientMoveId });
+        return;
+      }
+
+      const lastEntry = r.S.hist[r.S.hist.length - 1];
+      const comboInfo = recordComboMove(r.combos, seat.color, !!lastEntry?.cap, now, r.S.cd);
+      const totalCaps = r.S.cap.w.length + r.S.cap.b.length;
+      const piecesLeft = r.S.b.filter((x) => x !== null).length;
+      r.atmo = evaluateAtmosphere(totalCaps, piecesLeft, r.atmo);
+
+      let evTag: ReplayEventTag | undefined;
+      let evText: string | undefined;
+      if (!hadFreeze && r.S.supreme?.freeze) {
+        const fz = r.S.supreme.freeze;
+        evTag = 'freeze';
+        evText = `${Math.round(fz.durMs / 1000)}s Checkmate Freeze!`;
+        scheduleSupremeFreezeEnd(r);
+      } else if (comboInfo) {
+        evTag = 'combo';
+        evText = `${comboInfo.label} (${comboInfo.count}×)!`;
+      } else if (lastEntry?.promo) {
+        evTag = 'promo';
+        evText = `Promoted to ${NM[lastEntry.promo]}!`;
+      } else if (r.S.check[seat.color === 'w' ? 'b' : 'w']) {
+        evTag = 'check';
+        evText = 'Check!';
+      }
+
+      if (lastEntry) {
+        const mvLabel = `${seat.color === 'w' ? 'W' : 'B'} ${NM[lastEntry.t]} ${lastEntry.from.toUpperCase()}→${lastEntry.to.toUpperCase()}${lastEntry.cap ? ' ×' + NM[lastEntry.cap] : ''}${lastEntry.promo ? ' =' + NM[lastEntry.promo] : ''}${lastEntry.castle ? ' (O-O' + (lastEntry.castle === 'Q' ? '-O' : '') + ')' : ''}`;
+        r.replayFrames.push(
+          captureReplayFrame(r.S, {
+            step: r.replayFrames.length,
+            now,
+            kind: 'move',
+            c: seat.color,
+            from,
+            to,
+            label: mvLabel,
+            cap: lastEntry.cap,
+            atmo: r.atmo,
+            eventTag: evTag,
+            eventText: evText,
+          })
+        );
+      }
+
+      r.seq++;
       const lastMove: LastMoveInfo = { c: seat.color, from, to };
       bcast(r, (s) => snap(r, s, lastMove));
       if (r.S.status === 'over') {
@@ -941,10 +1250,14 @@ async function main(): Promise<void> {
     }
 
     if (m.t === 'report') {
-      await db.set('r:' + Date.now() + rid(2), {
-        by: id,
-        room: r.code,
+      const opp = other(r, id);
+      await db.saveReport({
+        id: 'r_' + Date.now().toString(36) + randomHex(3),
+        byId: id,
+        targetId: opp?.id,
+        roomCode: r.code,
         reason: clean(m.reason, 200),
+        ts: Date.now(),
       });
       out(ws, { t: 'reported' });
       return;
@@ -994,10 +1307,12 @@ async function main(): Promise<void> {
     });
 
     ws.on('close', () => {
-      queue = queue.filter((q) => q.ws !== ws);
       const id = ws.pid;
-      if (!id || socks.get(id) !== ws) return;
+      if (!id) return;
+      matchQueue.remove(id);
+      if (socks.get(id) !== ws) return;
       socks.delete(id);
+
       const r = roomOf(id);
       if (!r) return;
       const s = seatOf(r, id);
@@ -1008,17 +1323,40 @@ async function main(): Promise<void> {
         rooms.delete(r.code);
         byPlayer.delete(id);
       } else if (r.status === 'play' && s.color) {
-        out(other(r, id)?.ws, { t: 'opp', online: false, graceMs: GRACE });
-        const oppColor: Color = s.color === 'w' ? 'b' : 'w';
-        s.timer = setTimeout(() => {
-          void finish(r, oppColor, 'abandoned');
-        }, GRACE);
+        const opp = other(r, id);
+        if (opp && !opp.ws) {
+          // Both-players-disconnected policy: cancel single timers, draw cleanly if neither reconnects
+          clearRoomTimers(r);
+          r.bothDcTimer = setTimeout(() => {
+            void finish(r, null, 'abandoned');
+          }, GRACE_MS);
+        } else {
+          out(opp?.ws, { t: 'opp', online: false, graceMs: GRACE_MS });
+          const oppColor: Color = s.color === 'w' ? 'b' : 'w';
+          s.timer = setTimeout(() => {
+            void finish(r, oppColor, 'abandoned');
+          }, GRACE_MS);
+        }
       }
     });
   });
 
   const port = Number(process.env.PORT) || 3001;
   server.listen(port, () => console.log('CHESSER server listening on ' + port));
+
+  // Graceful production shutdown (Render SIGTERM / SIGINT)
+  const shutdown = async (sig: string): Promise<void> => {
+    console.log(`Received ${sig}, shutting down cleanly...`);
+    clearInterval(sweepTimer);
+    for (const r of rooms.values()) clearRoomTimers(r);
+    for (const ws of socks.values()) ws.close(1001, 'server_restarting');
+    wss.close();
+    server.close();
+    await db.close();
+    process.exit(0);
+  };
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
 }
 
 main().catch((e) => {

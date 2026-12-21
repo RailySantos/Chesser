@@ -10,7 +10,10 @@ import * as E from '../shared/engine';
 import * as M from '../shared/missions';
 import * as R from '../shared/ranks';
 import * as RP from '../shared/replay';
+import * as AUTH from './auth';
+import * as DB from './db';
 import * as G from './glicko';
+import * as MM from './matchmaking';
 import {
   ClientMsg,
   FriendsListResponse,
@@ -437,6 +440,24 @@ t(
     sampleRec.winner === 'w'
 );
 
+// 5i. Multiplayer Phase 1: MatchQueue adaptive Elo & MoveDeduplicator
+const mq = new MM.MatchQueue();
+const m1 = mq.enqueue({ id: 'p1', rating: 1200, mode: 'classic', cdMs: 1000, ranked: true, joinedAt: 0 }, () => false, 0);
+const m2 = mq.enqueue({ id: 'p2', rating: 1500, mode: 'classic', cdMs: 1000, ranked: true, joinedAt: 0 }, () => false, 0);
+const tooEarly = mq.sweep(2000);
+const afterWait = mq.sweep(10000); // wait 10s -> allowedEloGap = 150 + 200 = 350 >= 300!
+t(
+  'mp1: adaptive Elo matchmaking blocks wide gap initially then pairs after waiting',
+  m1 === null && m2 === null && tooEarly.length === 0 && afterWait.length === 1 && mq.size() === 0
+);
+
+const dd = new MM.MoveDeduplicator(4);
+const dk = dd.makeKey('ABCDE', 'p1');
+t(
+  'mp1: MoveDeduplicator rejects duplicate clientMoveId and allows fresh IDs',
+  !dd.checkAndRecord(dk, 'mv-1') && dd.checkAndRecord(dk, 'mv-1') && !dd.checkAndRecord(dk, 'mv-2')
+);
+
 // 6. Glicko-1 update math
 const a = G.update({ rating: 1500, rd: 200 }, { rating: 1700, rd: 100 }, 1);
 const b = G.update({ rating: 1500, rd: 200 }, { rating: 1300, rd: 100 }, 1);
@@ -663,6 +684,212 @@ async function runIntegration(): Promise<void> {
       await fetch(`${baseUrl}/api/friends?id=${g2.id}&secret=${g2.secret}`)
     ).json()) as FriendsListResponse;
     t('friends: remove cleans both sides', rmResp.status === 200 && bListAfterRm.friends.length === 0);
+
+    // =========================================================================
+    // MULTIPLAYER PHASE 1: Complete Backend Infrastructure Verification
+    // =========================================================================
+
+    // 1. Saved online match + full replay record from the completed Classic ranked game
+    const savedList = (await (
+      await fetch(`${baseUrl}/api/matches?id=${g1.id}&secret=${g1.secret}`)
+    ).json()) as { matches: Array<{ id: string; mode: string; rated: boolean }> };
+    t(
+      'mp1: completed online match saved to persistent match history',
+      savedList.matches.length >= 1 && savedList.matches[0].mode === 'classic'
+    );
+    const savedDetail = (await (
+      await fetch(`${baseUrl}/api/matches/${savedList.matches[0].id}`)
+    ).json()) as { match: { id: string; replayJson: { frames: unknown[] } } };
+    t(
+      'mp1: saved match includes full Chesser replay frames',
+      savedDetail.match.id === savedList.matches[0].id &&
+        Array.isArray(savedDetail.match.replayJson.frames) &&
+        savedDetail.match.replayJson.frames.length >= 7
+    );
+
+    // 2. Direct Messages & Friend Match Invites (re-add as friends first)
+    await fetch(`${baseUrl}/api/friends/request`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: g1.id, secret: g1.secret, target: g2.id }),
+    });
+    await fetch(`${baseUrl}/api/friends/respond`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: g2.id, secret: g2.secret, targetId: g1.id, accept: true }),
+    });
+
+    const dmSendResp = await fetch(`${baseUrl}/api/dm/send`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: g1.id, secret: g1.secret, to: g2.id, text: '<b>gg</b> nice match!' }),
+    });
+    const dmPush = await B.next((m): m is Extract<ServerMsg, { t: 'dm' }> => m.t === 'dm');
+    const dmThread = (await (
+      await fetch(`${baseUrl}/api/dm?id=${g2.id}&secret=${g2.secret}&with=${g1.id}`)
+    ).json()) as { messages: Array<{ text: string }> };
+    t(
+      'mp1: persistent friend DM sanitized, stored, and delivered in real time',
+      dmSendResp.status === 200 &&
+        dmPush.fromId === g1.id &&
+        dmThread.messages.length === 1 &&
+        !dmThread.messages[0].text.includes('<')
+    );
+
+    // 3. Unauthorized 3rd client cannot read Ann & Bob's DMs or join an active match
+    const g3 = await guest('Eve');
+    const C = await conn(g3);
+    const snoopDm = await fetch(`${baseUrl}/api/dm?id=${g3.id}&secret=${g3.secret}&with=${g1.id}`);
+    t('mp1: non-friend cannot access private DM thread', snoopDm.status === 403);
+
+    // 4. Chesser Supreme online match via 2-client global matchmaking (0.5s cooldown -> 3s freeze)
+    const g4 = await guest('Dan');
+    const D = await conn(g4);
+    C.send({ t: 'queue', mode: 'supreme', cdMs: 500, ranked: false });
+    const qAck = await C.next((m): m is Extract<ServerMsg, { t: 'queued' }> => m.t === 'queued');
+    D.send({ t: 'queue', mode: 'supreme', cdMs: 500, ranked: false });
+
+    const sc = await C.next((m): m is Extract<ServerMsg, { t: 'state' }> => m.t === 'state');
+    const sd = await D.next((m): m is Extract<ServerMsg, { t: 'state' }> => m.t === 'state');
+    t(
+      'mp1: two-client matchmaking creates synced Chesser Supreme 0.5s room',
+      qAck.mode === 'supreme' && sc.room === sd.room && sc.mode === 'supreme' && sc.cd === 500 && sc.you !== sd.you
+    );
+
+    // Unauthorized 3rd client trying to join the active match room is rejected
+    const g5 = await guest('Mallory');
+    const M5 = await conn(g5);
+    M5.send({ t: 'join', code: sc.room });
+    const unauthJoin = await M5.next((m): m is Extract<ServerMsg, { t: 'error' }> => m.t === 'error');
+    t('mp1: unauthorized 3rd player blocked from joining active room', unauthJoin.error === 'room unavailable');
+
+    const SW = sc.you === 'w' ? C : D;
+    const SB = sc.you === 'w' ? D : C;
+    const swGuest = sc.you === 'w' ? g3 : g4;
+
+    // Illegal move rejected + Duplicate clientMoveId rejected
+    SW.send({ t: 'move', from: 52, to: 10, clientMoveId: 'bad-1' });
+    const illRj = await SW.next((m): m is Extract<ServerMsg, { t: 'reject' }> => m.t === 'reject');
+    t('mp1: server rejects illegal move cleanly', illRj.why === 'illegal');
+
+    SW.send({ t: 'move', from: 53, to: 45, clientMoveId: 'dup-move-1' }); // f2->f3
+    const st1 = await SW.next((m): m is Extract<ServerMsg, { t: 'state' }> => m.t === 'state' && m.hist.length === 1);
+    SW.send({ t: 'move', from: 53, to: 45, clientMoveId: 'dup-move-1' }); // exact duplicate packet
+    const dupRj = await SW.next((m): m is Extract<ServerMsg, { t: 'reject' }> => m.t === 'reject');
+    t(
+      'mp1: duplicate clientMoveId rejected & state sequence incremented',
+      (st1.seq ?? 0) >= 2 && dupRj.why === 'duplicate'
+    );
+
+    // Live disconnect & reconnect recovery during active match
+    SW.ws.close();
+    const oppOff = await SB.next((m): m is Extract<ServerMsg, { t: 'opp' }> => m.t === 'opp');
+    const SW2 = await conn(swGuest);
+    const restored = await SW2.next((m): m is Extract<ServerMsg, { t: 'state' }> => m.t === 'state');
+    const oppOn = await SB.next((m): m is Extract<ServerMsg, { t: 'opp' }> => m.t === 'opp');
+    t(
+      'mp1: disconnect notifies opponent and reconnect restores full match state',
+      oppOff.online === false && oppOn.online === true && restored.room === sc.room && restored.hist.length === 1
+    );
+
+    // Trigger Fool's Mate in Chesser Supreme -> 3s Checkmate Freeze (NOT game over!) + Royal Reprieve!
+    SB.send({ t: 'move', from: 12, to: 28 }); // e7->e5
+    await SB.next((m): m is Extract<ServerMsg, { t: 'state' }> => m.t === 'state' && m.hist.length === 2);
+    await sleep(550);
+    SW2.send({ t: 'move', from: 54, to: 38 }); // g2->g4
+    await SW2.next((m): m is Extract<ServerMsg, { t: 'state' }> => m.t === 'state' && m.hist.length === 3);
+    await sleep(550);
+    SB.send({ t: 'move', from: 3, to: 39 }); // Qd8->h4 (Checkmate on White -> triggers 3s Freeze!)
+    const fzState = await SW2.next(
+      (m): m is Extract<ServerMsg, { t: 'state' }> => m.t === 'state' && m.hist.length === 4
+    );
+    t(
+      'mp1: server-side Chesser Supreme checkmate triggers freeze instead of ending game',
+      fzState.status === 'play' && fzState.supremeFreeze?.frozen === 'w' && fzState.supremeFreeze.durMs === 3000
+    );
+
+    // Wait 3.2s for server freeze timer -> automatic Royal Reprieve!
+    const repState = await SW2.next(
+      (m): m is Extract<ServerMsg, { t: 'state' }> =>
+        m.t === 'state' && m.supremeFreeze === null && m.lastReprieve !== null
+    );
+    t(
+      'mp1: server auto-executes Royal Reprieve when freeze expires',
+      repState.status === 'play' && repState.lastReprieve?.c === 'w' && repState.b[60] === null
+    );
+
+    // Ping/pong clock sync check
+    SW2.send({ t: 'ping', ts: 12345 });
+    const pongMsg = await SW2.next((m): m is Extract<ServerMsg, { t: 'pong' }> => m.t === 'pong');
+    t('mp1: WebSocket ping/pong server clock sync works', pongMsg.ts === 12345 && pongMsg.serverNow > 0);
+
+    // 5. Auth foundation direct checks (HMAC sessions, logout, safe Guest-to-Google upgrade)
+    const testDbFile = path.join(os.tmpdir(), 'chesser-auth-test.json');
+    fs.rmSync(testDbFile, { force: true });
+    process.env.DATA_FILE = testDbFile;
+    const authDb = await DB.openDb();
+    try {
+      const { player: gp1 } = await AUTH.createGuestAccount(authDb, 'CloudGuest', 'cagnus');
+      const { player: gp2 } = await AUTH.createGuestAccount(authDb, 'OtherGuest', 'bolt');
+      const sess = await AUTH.issuePersistentSession(authDb, gp1.id);
+      const v1 = await AUTH.verifyPersistentSession(authDb, sess.token);
+      await AUTH.revokePersistentSession(authDb, sess.token);
+      const v2 = await AUTH.verifyPersistentSession(authDb, sess.token);
+      t('mp1: signed session tokens verify and revoke cleanly on logout', v1 === gp1.id && v2 === null);
+
+      const idGoogle = { sub: 'google-sub-123', email: 'player@example.com', emailVerified: true, name: 'RealPlayer' };
+      const up1 = await AUTH.upgradeGuestToGoogle(authDb, gp1.id, idGoogle);
+      const upConflict = await AUTH.upgradeGuestToGoogle(authDb, gp2.id, idGoogle);
+      t(
+        'mp1: guest-to-Google upgrade preserves guest profile and blocks overwriting existing account',
+        up1.ok &&
+          up1.mode === 'upgraded' &&
+          up1.player.name === 'CloudGuest' &&
+          !up1.player.isGuest &&
+          !upConflict.ok &&
+          upConflict.reason === 'already_linked_to_other' &&
+          upConflict.existingPlayerId === gp1.id
+      );
+    } finally {
+      await authDb.close();
+      fs.rmSync(testDbFile, { force: true });
+      fs.rmSync(testDbFile + '.tmp', { force: true });
+      delete process.env.DATA_FILE;
+    }
+
+    // 6. Server restart & persistent data recovery check
+    for (const ws of clients) {
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        ws.terminate();
+      }
+    }
+    srv.kill();
+    await sleep(400);
+
+    const srv2: ChildProcess = spawn('node', ['dist/server/server/index.js'], {
+      env: { ...process.env, PORT: String(port), DATA_FILE: dataFile },
+      stdio: 'pipe',
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        srv2.on('error', reject);
+        srv2.stdout?.on('data', (d: Buffer) => {
+          if (d.toString().includes('listening')) resolve();
+        });
+      });
+      const afterRestartDm = (await (
+        await fetch(`${baseUrl}/api/dm?id=${g2.id}&secret=${g2.secret}&with=${g1.id}`)
+      ).json()) as { messages: Array<{ text: string }> };
+      const afterRestartMatches = (await (
+        await fetch(`${baseUrl}/api/matches?id=${g1.id}&secret=${g1.secret}`)
+      ).json()) as { matches: unknown[] };
+      t(
+        'mp1: server restart preserves accounts, friends, DMs, and saved online replays',
+        afterRestartDm.messages.length === 1 && afterRestartMatches.matches.length >= 1
+      );
+    } finally {
+      srv2.kill();
+    }
 
     console.log(`${ok} checks passed`);
   } finally {

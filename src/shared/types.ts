@@ -244,7 +244,7 @@ export interface GuestCreateResponse {
   profile: PlayerPublic;
 }
 
-export type FriendStatus = 'online' | 'in-match' | 'offline';
+export type FriendStatus = 'online' | 'searching' | 'in-match' | 'offline';
 
 export interface FriendEntry {
   id: string;
@@ -300,26 +300,29 @@ export interface LastMoveInfo {
 /* WebSocket Protocol Messages */
 
 export type ClientMsg =
-  | { t: 'hello'; id: string; secret: string }
-  | { t: 'create'; ranked?: boolean }
+  | { t: 'hello'; id?: string; secret?: string; token?: string }
+  | { t: 'create'; ranked?: boolean; mode?: GameMode; cdMs?: number }
   | { t: 'join'; code: string }
-  | { t: 'queue' }
+  | { t: 'queue'; mode?: GameMode; cdMs?: number; ranked?: boolean }
   | { t: 'cancel' }
-  | { t: 'move'; from: number; to: number; promo?: PromoPiece }
+  | { t: 'move'; from: number; to: number; promo?: PromoPiece; clientMoveId?: string }
   | { t: 'chat'; text: string }
   | { t: 'report'; reason: string }
   | { t: 'resign' }
-  | { t: 'rematch' };
+  | { t: 'rematch' }
+  | { t: 'ping'; ts?: number };
 
 export type ServerMsg =
-  | { t: 'hello'; you: PlayerPublic }
+  | { t: 'hello'; you: PlayerPublic; isGuest?: boolean }
   | { t: 'error'; error: string }
-  | { t: 'room'; code: string; ranked: boolean }
-  | { t: 'queued' }
+  | { t: 'room'; code: string; ranked: boolean; mode?: GameMode; cdMs?: number }
+  | { t: 'queued'; mode?: GameMode; cdMs?: number; ranked?: boolean }
   | {
       t: 'state';
+      seq?: number;
       room: string;
       ranked: boolean;
+      mode?: GameMode;
       you?: Color;
       serverNow: number;
       status: 'wait' | 'play' | 'over';
@@ -337,15 +340,30 @@ export type ServerMsg =
       why?: GameEndReason;
       elapsed: number;
       last?: LastMoveInfo;
+      atmo?: 'calm' | 'intense' | 'finale';
+      combos?: Record<Color, { count: number; best: number }>;
+      supremeFreeze?: {
+        frozen: Color;
+        attacker: Color;
+        leftMs: number;
+        durMs: number;
+        kingSq: number;
+      } | null;
+      lastReprieve?: SupremeReprieveInfo | null;
       players: Partial<Record<Color, RoomPlayerInfo>>;
     }
-  | { t: 'reject'; why: MoveRejectReason; left?: number }
+  | { t: 'reject'; why: MoveRejectReason | 'duplicate'; left?: number; clientMoveId?: string }
   | { t: 'chat'; from: string; avatar: AvatarId; id: string; text: string; ts: number }
   | { t: 'reported' }
   | { t: 'rematch-offer' }
   | { t: 'opp'; online: boolean; graceMs?: number }
+  | { t: 'pong'; serverNow: number; ts?: number }
+  | { t: 'dm'; fromId: string; fromName: string; fromAvatar: AvatarId; message: unknown }
+  | { t: 'friend-invite'; invite: unknown }
+  | { t: 'friend-invite-declined'; inviteId: string; byId: string }
   | {
       t: 'over';
+      matchId?: string;
       winner: Color | null;
       why: GameEndReason;
       rated: boolean;
