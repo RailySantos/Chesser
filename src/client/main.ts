@@ -1,6 +1,6 @@
 import './styles.css';
-import { runSelfTest } from '../shared/engine';
-import { isAvatarId, isPromoPiece, type Color } from '../shared/types';
+import { resolveSupremeFreezeEnd, runSelfTest, sqn } from '../shared/engine';
+import { isAvatarId, isPromoPiece, type Color, type GameMode } from '../shared/types';
 import { aiPick } from './ai';
 import { AU, sfx, type SfxName } from './audio';
 import {
@@ -46,6 +46,43 @@ function tick(): void {
     // Pause premove auto-execution & timer display while a human pawn promotion picker is open
     const promoPaused = app.PENDING_PROMO !== null;
 
+    if (S.status === 'play' && S.mode === 'supreme' && S.supreme?.freeze) {
+      const fz = S.supreme.freeze;
+      const fzLeft = Math.max(0, fz.until - now);
+      const hud = $('supreme-hud');
+      if (hud) {
+        const pct = Math.max(0, Math.min(100, (fzLeft / fz.durMs) * 100));
+        const txtEl = hud.querySelector('.sup-time');
+        const fillEl = hud.querySelector<HTMLElement>('.sup-fill');
+        const nextSec = `${(fzLeft / 1000).toFixed(1)}s`;
+        if (txtEl && txtEl.textContent !== nextSec) txtEl.textContent = nextSec;
+        if (fillEl) fillEl.style.width = `${pct.toFixed(1)}%`;
+      }
+      if (fzLeft <= 0 && !promoPaused) {
+        const outcome = resolveSupremeFreezeEnd(S, now);
+        if (outcome === 'reprieve' && S.supreme.lastReprieve) {
+          const lr = S.supreme.lastReprieve;
+          sfx('reprieve', app.OPT.uiSfx);
+          toast(`Royal Reprieve! ${app.P[lr.c]}'s King escaped to ${sqn(lr.to).toUpperCase()}!`);
+          const shell = $('board-shell');
+          if (shell && app.OPT.anim !== 'off') {
+            shell.animate(
+              [{ boxShadow: '0 0 0 17px #f3cd63, 0 0 70px 18px #f3cd63aa', offset: 0 }],
+              { duration: 760 }
+            );
+          }
+          render();
+        } else if (outcome === 'unfrozen') {
+          sfx('rdy', app.OPT.uiSfx);
+          toast(`Freeze ended — ${app.P[fz.frozen]} is back in the fight!`);
+          render();
+        } else if (outcome === 'ko' || outcome === 'stalled' || outcome === 'elimination') {
+          render();
+          finishLocalGame();
+        }
+      }
+    }
+
     if (S.status === 'play' && !promoPaused) {
       const tEl = $('match-timer');
       const ft = fmtTime(now - S.t0);
@@ -58,13 +95,23 @@ function tick(): void {
       const l = Math.max(0, S.ready[c] - now);
 
       if (e) {
-        const t = l > 0 ? `COOLDOWN ${(l / 1000).toFixed(1)}s` : 'READY';
+        const isFrozenSide =
+          S.supreme?.freeze && S.supreme.freeze.frozen === c && now < S.supreme.freeze.until;
+        const t = isFrozenSide
+          ? `FROZEN ${((S.supreme!.freeze!.until - now) / 1000).toFixed(1)}s`
+          : l > 0
+            ? `COOLDOWN ${(l / 1000).toFixed(1)}s`
+            : 'READY';
         if (e.textContent !== t) e.textContent = t;
-        e.className = `st ${l > 0 ? 'cd' : 'rdy'}`;
+        e.className = `st ${isFrozenSide ? 'fz' : l > 0 ? 'cd' : 'rdy'}`;
       }
       if (bar) {
-        bar.style.width = `${l > 0 ? 100 * (1 - l / S.cd) : 100}%`;
-        bar.style.background = l > 0 ? 'var(--cap)' : 'var(--ok)';
+        const isFrozenSide =
+          S.supreme?.freeze && S.supreme.freeze.frozen === c && now < S.supreme.freeze.until;
+        bar.style.width = isFrozenSide
+          ? '100%'
+          : `${l > 0 ? 100 * (1 - l / S.cd) : 100}%`;
+        bar.style.background = isFrozenSide ? '#68c8ff' : l > 0 ? 'var(--cap)' : 'var(--ok)';
       }
 
       if (l <= 0 && !app.RD[c]) {
@@ -79,14 +126,17 @@ function tick(): void {
       }
       if (l > 0) app.RD[c] = 0;
 
-      // Clear & crisp card state classes (cooling vs ready)
+      // Clear & crisp card state classes (cooling vs ready vs frozen)
+      const isFrozenNow =
+        !!S.supreme?.freeze && S.supreme.freeze.frozen === c && now < S.supreme.freeze.until;
       const stateCard = cardElFor(c);
       if (stateCard) {
-        stateCard.classList.toggle('card-cd', l > 0 && S.status === 'play');
-        stateCard.classList.toggle('card-rdy', l <= 0 && S.status === 'play');
+        stateCard.classList.toggle('card-cd', !isFrozenNow && l > 0 && S.status === 'play');
+        stateCard.classList.toggle('card-rdy', !isFrozenNow && l <= 0 && S.status === 'play');
+        stateCard.classList.toggle('is-frozen', isFrozenNow && S.status === 'play');
       }
 
-      if (S.status === 'play' && !promoPaused && l <= 0 && app.Q[c].length > 0) {
+      if (S.status === 'play' && !promoPaused && !isFrozenNow && l <= 0 && app.Q[c].length > 0) {
         const next = app.Q[c][0];
         if (next && (S.rec[next.from] || 0) <= now) {
           app.Q[c].shift();
@@ -259,6 +309,7 @@ function bindGlobalEvents(): void {
       if (k === 'vs') app.SET.vs = Number(v) === 1 ? 1 : 0;
       else if (k === 'lv') app.SET.lv = v as Difficulty;
       else if (k === 'me') app.SET.me = v === 'b' ? 'b' : 'w';
+      else if (k === 'gameMode') app.SET.gameMode = v === 'supreme' ? 'supreme' : ('classic' as GameMode);
       sfx('tab', app.OPT.uiSfx);
       openSetup();
       return;
@@ -307,13 +358,19 @@ function bindGlobalEvents(): void {
       sfx('modalOpen', app.OPT.uiSfx);
       openSetup();
     } else if (a === 'quick-local') {
+      app.SET.gameMode = 'classic';
       app.SET.vs = 0;
       saveStorage();
       startMatch();
     } else if (a === 'quick-ai') {
+      app.SET.gameMode = 'classic';
       app.SET.vs = 1;
       saveStorage();
       startMatch();
+    } else if (a === 'quick-supreme') {
+      app.SET.gameMode = 'supreme';
+      sfx('modalOpen', app.OPT.uiSfx);
+      openSetup();
     } else if (a === 'play') {
       saveStorage();
       startMatch();
@@ -382,6 +439,7 @@ function bindGlobalEvents(): void {
       }
     } else if (a === 'menu') {
       closePromoPicker();
+      document.body.classList.remove('mode-supreme');
       app.S = null;
       const game = $('game');
       const menu = $('menu');

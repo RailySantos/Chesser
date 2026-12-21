@@ -2,6 +2,7 @@ import {
   CastlingRights,
   Color,
   F,
+  GameMode,
   GameState,
   Move,
   PieceCode,
@@ -17,7 +18,121 @@ export function sqn(i: number): string {
   return F[i & 7] + (8 - (i >> 3));
 }
 
-export function fresh(now: number, cd: number): GameState {
+export function freezeDurationForCd(cdMs: number): number {
+  if (cdMs <= 500) return 3000;
+  if (cdMs <= 1000) return 4000;
+  if (cdMs <= 1500) return 5000;
+  if (cdMs <= 2000) return 6000;
+  return 8000;
+}
+
+export function hasNonKingPieces(S: BoardSnapshot, c: Color): boolean {
+  for (let i = 0; i < 64; i++) {
+    const p = S.b[i];
+    if (p && p[0] === c && p[1] !== 'K') return true;
+  }
+  return false;
+}
+
+export function findSafeReprieveSquare(S: BoardSnapshot, c: Color): number {
+  const opp: Color = c === 'w' ? 'b' : 'w';
+  const kSq = S.b.indexOf(`${c}K` as PieceCode);
+  const kr = kSq >= 0 ? kSq >> 3 : c === 'w' ? 7 : 0;
+  const kf = kSq >= 0 ? kSq & 7 : 4;
+
+  let bestSq = -1;
+  let bestDist = Infinity;
+
+  for (let i = 0; i < 64; i++) {
+    if (S.b[i] !== null) continue;
+    // Temporarily place King on candidate empty square to test if opponent attacks it
+    const tempBoard = S.b.slice();
+    if (kSq >= 0) tempBoard[kSq] = null;
+    tempBoard[i] = `${c}K` as PieceCode;
+    const T: BoardSnapshot = { b: tempBoard, rights: { ...S.rights }, ep: null };
+    if (attacked(T, i, opp)) continue;
+
+    const r = i >> 3;
+    const f = i & 7;
+    const dist = Math.abs(r - kr) + Math.abs(f - kf);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestSq = i;
+    }
+  }
+  return bestSq;
+}
+
+export function resolveSupremeFreezeEnd(
+  S: GameState,
+  now: number
+): 'none' | 'unfrozen' | 'reprieve' | 'ko' | 'stalled' | 'elimination' {
+  if (S.status !== 'play' || S.mode !== 'supreme' || !S.supreme?.freeze) return 'none';
+  const fz = S.supreme.freeze;
+  if (now < fz.until) return 'none';
+
+  const { frozen, attacker, capsAtStart } = fz;
+  const capsMade = S.cap[attacker].length - capsAtStart;
+  S.supreme.freeze = null;
+  S.supreme.dryFreezes = capsMade === 0 ? S.supreme.dryFreezes + 1 : 0;
+
+  // Refresh checks after the freeze window
+  const wKingSq = S.b.indexOf('wK');
+  const bKingSq = S.b.indexOf('bK');
+  S.check.w = attacked(S, wKingSq, 'b');
+  S.check.b = attacked(S, bKingSq, 'w');
+
+  // If attacker already eliminated all non-king pieces during freeze
+  if (!hasNonKingPieces(S, frozen)) {
+    S.status = 'over';
+    S.winner = attacker;
+    S.why = 'elimination';
+    return 'elimination';
+  }
+
+  // Prevent infinite zero-capture freeze loops
+  if (S.supreme.dryFreezes >= 3) {
+    S.status = 'over';
+    S.winner = null;
+    S.why = 'stalled-siege';
+    return 'stalled';
+  }
+
+  // If frozen player now has a legal move, simply thaw and resume
+  if (canMove(S, frozen)) {
+    S.ready[frozen] = Math.min(S.ready[frozen], now);
+    return 'unfrozen';
+  }
+
+  // Option A: Royal Reprieve — rescue the King to the nearest safe empty square
+  const kSq = S.b.indexOf(`${frozen}K` as PieceCode);
+  const safeSq = findSafeReprieveSquare(S, frozen);
+  if (safeSq < 0) {
+    S.status = 'over';
+    S.winner = attacker;
+    S.why = 'survival-ko';
+    return 'ko';
+  }
+
+  if (kSq >= 0) S.b[kSq] = null;
+  S.b[safeSq] = `${frozen}K` as PieceCode;
+  if (frozen === 'w') {
+    S.rights.wK = 0;
+    S.rights.wQ = 0;
+  } else {
+    S.rights.bK = 0;
+    S.rights.bQ = 0;
+  }
+  S.check.w = attacked(S, S.b.indexOf('wK'), 'b');
+  S.check.b = attacked(S, S.b.indexOf('bK'), 'w');
+  S.ready[frozen] = Math.min(S.ready[frozen], now);
+  S.supreme.reprieves[frozen]++;
+  S.supreme.graceUntil[frozen] = now + S.cd;
+  S.supreme.lastReprieve = { c: frozen, from: kSq, to: safeSq, at: now };
+  return 'reprieve';
+}
+
+export function fresh(now: number, cd: number, mode: GameMode = 'classic'): GameState {
   const b: (PieceCode | null)[] = Array(64).fill(null);
   const bk: PieceType[] = ['R', 'N', 'B', 'Q', 'K', 'B', 'N', 'R'];
   for (let c = 0; c < 8; c++) {
@@ -46,6 +161,19 @@ export function fresh(now: number, cd: number): GameState {
     t0: now,
     noProgress: 0,
     posCounts: {},
+    mode,
+    ...(mode === 'supreme'
+      ? {
+          supreme: {
+            freeze: null,
+            dryFreezes: 0,
+            freezesCount: { w: 0, b: 0 },
+            reprieves: { w: 0, b: 0 },
+            graceUntil: { w: 0, b: 0 },
+            lastReprieve: null,
+          },
+        }
+      : {}),
   };
   const key = positionKey(state);
   state.posCounts![key] = 1;
@@ -102,12 +230,18 @@ export function formatEndReason(why?: string): string {
       return 'Draw — same board position repeated three times.';
     case 'fifty-move':
       return 'Draw — 100 consecutive moves without a capture or pawn move.';
+    case 'elimination':
+      return 'Total Elimination — every opposing non-king piece captured!';
+    case 'survival-ko':
+      return 'Survival Knockout — no safe square left for Royal Reprieve!';
+    case 'stalled-siege':
+      return 'Draw — 3 consecutive freezes ended with zero captures.';
     default:
       return 'Match ended in a draw.';
   }
 }
 
-export function evaluateGameEnd(S: GameState): boolean {
+export function evaluateGameEnd(S: GameState, now = 0): boolean {
   if (S.status === 'over') return true;
 
   // 1. King presence safety net (guarantees game can never hang with missing kings)
@@ -129,6 +263,83 @@ export function evaluateGameEnd(S: GameState): boolean {
   // 2. Refresh check flags
   for (const k of ['w', 'b'] as const) {
     S.check[k] = attacked(S, k === 'w' ? wKingSq : bKingSq, k === 'w' ? 'b' : 'w');
+  }
+
+  // 2b. Survival Mode (CHESSER SUPREME) special end & freeze rules
+  if (S.mode === 'supreme' && S.supreme) {
+    const wHas = hasNonKingPieces(S, 'w');
+    const bHas = hasNonKingPieces(S, 'b');
+    if (!wHas && !bHas) {
+      S.supreme.freeze = null;
+      S.status = 'over';
+      S.winner = null;
+      S.why = 'insufficient';
+      return true;
+    }
+    if (!bHas) {
+      S.supreme.freeze = null;
+      S.status = 'over';
+      S.winner = 'w';
+      S.why = 'elimination';
+      return true;
+    }
+    if (!wHas) {
+      S.supreme.freeze = null;
+      S.status = 'over';
+      S.winner = 'b';
+      S.why = 'elimination';
+      return true;
+    }
+
+    // While a freeze window is active, don't trigger another freeze or stalemate
+    if (S.supreme.freeze) return false;
+
+    const wCanMove = canMove(S, 'w');
+    const bCanMove = canMove(S, 'b');
+    const triggerFreeze = (frozen: Color, attacker: Color, kingSq: number): void => {
+      const durMs = freezeDurationForCd(S.cd);
+      S.supreme!.freeze = {
+        frozen,
+        attacker,
+        until: now + durMs,
+        durMs,
+        capsAtStart: S.cap[attacker].length,
+        kingSq,
+      };
+      S.supreme!.freezesCount[attacker]++;
+    };
+
+    if (!wCanMove && S.check.w && now >= S.supreme.graceUntil.w) {
+      triggerFreeze('w', 'b', wKingSq);
+      return false;
+    }
+    if (!bCanMove && S.check.b && now >= S.supreme.graceUntil.b) {
+      triggerFreeze('b', 'w', bKingSq);
+      return false;
+    }
+    if ((!wCanMove && !S.check.w) || (!bCanMove && !S.check.b)) {
+      S.status = 'over';
+      S.winner = null;
+      S.why = 'stale';
+      return true;
+    }
+
+    if (S.posCounts) {
+      const key = positionKey(S);
+      if ((S.posCounts[key] || 0) >= 3) {
+        S.status = 'over';
+        S.winner = null;
+        S.why = 'repetition';
+        return true;
+      }
+    }
+    if ((S.noProgress || 0) >= 100) {
+      S.status = 'over';
+      S.winner = null;
+      S.why = 'fifty-move';
+      return true;
+    }
+    return false;
   }
 
   // 3. Checkmate first (prioritized over stalemate), then stalemate
@@ -391,6 +602,9 @@ export function tryMove(
   promo?: PromoPiece
 ): MoveResult {
   if (S.status !== 'play') return { ok: false, why: 'over' };
+  if (S.mode === 'supreme' && S.supreme?.freeze && S.supreme.freeze.frozen === c && now < S.supreme.freeze.until) {
+    return { ok: false, why: 'frozen', left: S.supreme.freeze.until - now };
+  }
   const p = S.b[from];
   if (!p || p[0] !== c) return { ok: false, why: 'piece' };
   if (now < S.ready[c]) return { ok: false, why: 'cooldown', left: S.ready[c] - now };
@@ -439,7 +653,7 @@ export function tryMove(
   const pk = positionKey(S);
   S.posCounts[pk] = (S.posCounts[pk] || 0) + 1;
 
-  evaluateGameEnd(S);
+  evaluateGameEnd(S, now);
 
   return { ok: true };
 }

@@ -81,6 +81,16 @@
           <small>Easy, Medium &amp; Hard</small>
         </span>
       </button>
+
+      <button class="mode-btn supreme-btn" data-a="quick-supreme">
+        <span class="mode-ico-wrap supreme-ico">
+          <svg class="btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 16.8l-5.8 3.1 1.1-6.5L2.6 8.8l6.5-.9L12 2z" fill="currentColor"/></svg>
+        </span>
+        <span class="mode-txt">
+          <strong>CHESSER SUPREME</strong>
+          <small>Survival Mode · Capture everything. Survive the board.</small>
+        </span>
+      </button>
     </div>
 
     <div class="menu-divider"></div>
@@ -144,6 +154,7 @@
         <span class="status-pill" id="match-status">In Play — No Turns</span>
         <span class="mode-badge" id="mode-badge">Local 2P</span>
       </div>
+      <div id="supreme-hud" class="supreme-hud" hidden aria-live="assertive"></div>
       <div class="board-shell" id="board-shell">
         <div id="board" role="grid" aria-label="Chesser Real-Time Chessboard"></div>
         <svg id="board-overlay" viewBox="0 0 800 800" aria-hidden="true"></svg>

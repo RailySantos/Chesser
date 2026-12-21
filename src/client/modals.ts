@@ -81,9 +81,16 @@ export function openPromoPicker(c: Color, targetSq?: number): void {
 }
 
 export function openSetup(): void {
-  const b = (k: 'vs' | 'lv' | 'me', v: string | number, label: string): string =>
+  const b = (k: 'vs' | 'lv' | 'me' | 'gameMode', v: string | number, label: string): string =>
     `<button data-set="${k}:${v}" class="${String(app.SET[k]) === String(v) ? 'on' : ''}">${label}</button>`;
   modal(`<h2>New Match</h2>
+    <h3>Ruleset</h3>
+    <div class="row">${b('gameMode', 'classic', 'Classic Chesser')}${b('gameMode', 'supreme', 'CHESSER SUPREME (Survival)')}</div>
+    ${
+      app.SET.gameMode === 'supreme'
+        ? `<p style="font-size:.82rem;color:var(--gold-hi);margin:2px 0 6px"><b>Capture everything. Survive the board.</b> Checkmate triggers a <b>Checkmate Freeze</b> capture window (3s–8s by speed, <b>4s</b> at 1s cooldown), followed by <b>Royal Reprieve</b>.</p>`
+        : ''
+    }
     <h3>Game Mode</h3>
     <div class="row">${b('vs', 0, 'Local 2 Players')}${b('vs', 1, 'Play Against AI')}</div>
     ${
@@ -299,12 +306,16 @@ export function showMatchSummary(dur: number): void {
   const wLeft = S.b.filter((x) => x && x[0] === 'w').length;
   const bLeft = S.b.filter((x) => x && x[0] === 'b').length;
   const title = !w
-    ? 'DRAW'
-    : S.why === 'resign'
-      ? `${w === 'w' ? 'WHITE' : 'BLACK'} WINS!`
-      : S.why === 'king-captured'
-        ? `${w === 'w' ? 'WHITE' : 'BLACK'} WINS!`
-        : `CHECKMATE!<br>${w === 'w' ? 'WHITE' : 'BLACK'} WINS`;
+    ? S.why === 'stalled-siege'
+      ? 'DRAW — STALLED SIEGE'
+      : 'DRAW'
+    : S.why === 'elimination'
+      ? `TOTAL ELIMINATION!<br>${w === 'w' ? 'WHITE' : 'BLACK'} WINS`
+      : S.why === 'survival-ko'
+        ? `SURVIVAL KNOCKOUT!<br>${w === 'w' ? 'WHITE' : 'BLACK'} WINS`
+        : S.why === 'resign' || S.why === 'king-captured'
+          ? `${w === 'w' ? 'WHITE' : 'BLACK'} WINS!`
+          : `CHECKMATE!<br>${w === 'w' ? 'WHITE' : 'BLACK'} WINS`;
   const sub = !w
     ? escHtml(formatEndReason(S.why))
     : `Winner: <b>${escHtml(app.P[w])}</b> (${w === 'w' ? 'White' : 'Black'}) · Loser: ${escHtml(app.P[l])}<br><small style="color:var(--mu)">${escHtml(formatEndReason(S.why))}</small>`;

@@ -28,7 +28,9 @@ export type SfxName =
   | 'settingChange'
   | 'confirm'
   | 'threat'
-  | 'loss';
+  | 'loss'
+  | 'freeze'
+  | 'reprieve';
 
 export interface AudioController {
   m: number;
@@ -299,6 +301,19 @@ export function sfx(k: SfxName, uiSfxEnabled = true): void {
       [392, 349, 311, 261].forEach((f, i) =>
         tn('triangle', f, f * 0.96, 0.26, 0.16, i * 0.11)
       );
+    },
+    freeze: () => {
+      tn('sawtooth', 190, 72, 0.42, 0.14);
+      [1396, 1760, 2093, 2637].forEach((f, i) =>
+        tn('sine', f, f * 0.99, 0.36, 0.08, i * 0.035)
+      );
+      nz(0.18, 0.16, 'highpass', 3200, 1.4);
+    },
+    reprieve: () => {
+      [523, 659, 784, 1046].forEach((f, i) =>
+        tn('triangle', f, f * 1.01, 0.26, 0.14, i * 0.055)
+      );
+      tn('sine', 1568, 1568, 0.32, 0.09, 0.18);
     },
   };
 

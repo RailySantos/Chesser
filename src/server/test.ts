@@ -146,6 +146,100 @@ t(
   E.evaluateGameEnd(T) && T.status === 'over' && T.winner === null && T.why === 'fifty-move'
 );
 
+// 5c. Phase 12: Survival Mode (CHESSER SUPREME)
+t(
+  'supreme: freeze duration scales with cooldown (4s at 1s)',
+  E.freezeDurationForCd(500) === 3000 &&
+    E.freezeDurationForCd(1000) === 4000 &&
+    E.freezeDurationForCd(1500) === 5000 &&
+    E.freezeDurationForCd(2000) === 6000 &&
+    E.freezeDurationForCd(3000) === 8000
+);
+
+T = E.fresh(0, 1000, 'supreme');
+T.b.fill(null);
+T.b[60] = 'wK';
+T.b[7] = 'bK';
+T.b[14] = 'bP';
+T.b[15] = 'bP';
+T.b[56] = 'wR';
+const fzStart = E.tryMove(T, 'w', 56, 0, 0);
+t(
+  'supreme: checkmate triggers 4s freeze instead of ending game',
+  fzStart.ok &&
+    T.status === 'play' &&
+    T.supreme?.freeze?.frozen === 'b' &&
+    T.supreme?.freeze?.attacker === 'w' &&
+    T.supreme?.freeze?.until === 4000
+);
+
+const frozenReject = E.tryMove(T, 'b', 14, 22, 1000);
+t(
+  'supreme: frozen player rejected during capture window',
+  !frozenReject.ok && frozenReject.why === 'frozen'
+);
+
+// Still checkmated after 4s with no captures -> Royal Reprieve moves King to safe square
+const repRes = E.resolveSupremeFreezeEnd(T, 4000);
+const newBk = T.b.indexOf('bK');
+t(
+  'supreme: Royal Reprieve escapes still-checkmated king to safe square',
+  repRes === 'reprieve' &&
+    T.status === 'play' &&
+    newBk >= 0 &&
+    newBk !== 7 &&
+    !E.attacked(T, newBk, 'w') &&
+    T.supreme?.reprieves.b === 1
+);
+
+// Freeze expiry where attacker moved rook away so defender has legal move -> unfrozen
+T = E.fresh(0, 1000, 'supreme');
+T.b.fill(null);
+T.b[60] = 'wK';
+T.b[7] = 'bK';
+T.b[14] = 'bP';
+T.b[15] = 'bP';
+T.b[56] = 'wR';
+E.tryMove(T, 'w', 56, 0, 0); // freeze b until 4000
+E.tryMove(T, 'w', 0, 32, 1000); // rook leaves back rank
+t(
+  'supreme: freeze expiry resumes cleanly when legal move exists',
+  E.resolveSupremeFreezeEnd(T, 4000) === 'unfrozen' && T.status === 'play'
+);
+
+// Total elimination wins immediately
+T = E.fresh(0, 1000, 'supreme');
+T.b.fill(null);
+T.b[60] = 'wK';
+T.b[4] = 'bK';
+T.b[40] = 'bP';
+T.b[56] = 'wR';
+t(
+  'supreme: eliminating all opposing non-king pieces wins immediately',
+  E.tryMove(T, 'w', 56, 40, 0).ok &&
+    T.status === 'over' &&
+    T.winner === 'w' &&
+    T.why === 'elimination'
+);
+
+// 3 consecutive zero-capture freezes -> stalled-siege draw
+T = E.fresh(0, 1000, 'supreme');
+T.b.fill(null);
+T.b[60] = 'wK';
+T.b[7] = 'bK';
+T.b[14] = 'bP';
+T.b[15] = 'bP';
+T.b[56] = 'wR';
+T.supreme!.dryFreezes = 2;
+E.tryMove(T, 'w', 56, 0, 0);
+t(
+  'supreme: 3 consecutive zero-capture freezes draws (stalled-siege)',
+  E.resolveSupremeFreezeEnd(T, 4000) === 'stalled' &&
+    T.status === 'over' &&
+    T.winner === null &&
+    T.why === 'stalled-siege'
+);
+
 // 6. Glicko-1 update math
 const a = G.update({ rating: 1500, rd: 200 }, { rating: 1700, rd: 100 }, 1);
 const b = G.update({ rating: 1500, rd: 200 }, { rating: 1300, rd: 100 }, 1);

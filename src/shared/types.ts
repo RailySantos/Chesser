@@ -3,6 +3,7 @@ export type PieceType = 'K' | 'Q' | 'R' | 'B' | 'N' | 'P';
 export type PromoPiece = 'Q' | 'R' | 'B' | 'N';
 export type PieceCode = `${Color}${PieceType}`;
 export type CastleSide = 'K' | 'Q';
+export type GameMode = 'classic' | 'supreme';
 export type GameStatus = 'play' | 'over';
 export type GameEndReason =
   | 'mate'
@@ -13,8 +14,11 @@ export type GameEndReason =
   | 'king-captured'
   | 'insufficient'
   | 'repetition'
-  | 'fifty-move';
-export type MoveRejectReason = 'over' | 'piece' | 'cooldown' | 'recovering' | 'illegal';
+  | 'fifty-move'
+  | 'elimination'
+  | 'survival-ko'
+  | 'stalled-siege';
+export type MoveRejectReason = 'over' | 'piece' | 'cooldown' | 'recovering' | 'illegal' | 'frozen';
 
 export const F = 'abcdefgh';
 
@@ -128,6 +132,31 @@ export interface MoveHistoryEntry {
   castle?: CastleSide;
 }
 
+export interface SupremeFreezeState {
+  frozen: Color;
+  attacker: Color;
+  until: number;
+  durMs: number;
+  capsAtStart: number;
+  kingSq: number;
+}
+
+export interface SupremeReprieveInfo {
+  c: Color;
+  from: number;
+  to: number;
+  at: number;
+}
+
+export interface SupremeState {
+  freeze: SupremeFreezeState | null;
+  dryFreezes: number;
+  freezesCount: Record<Color, number>;
+  reprieves: Record<Color, number>;
+  graceUntil: Record<Color, number>;
+  lastReprieve: SupremeReprieveInfo | null;
+}
+
 export interface GameState {
   b: (PieceCode | null)[];
   rights: CastlingRights;
@@ -150,6 +179,8 @@ export interface GameState {
   durMs?: number;
   noProgress?: number;
   posCounts?: Record<string, number>;
+  mode?: GameMode;
+  supreme?: SupremeState;
 }
 
 export type MoveResult =

@@ -2,6 +2,7 @@ import type {
   AvatarId,
   Color,
   GameEndReason,
+  GameMode,
   Move,
   MoveHistoryEntry,
   PromoPiece,
@@ -60,6 +61,7 @@ export interface MatchMode {
   ai: Color | null;
   lv: Difficulty;
   ranked: boolean;
+  gameMode: GameMode;
 }
 
 export interface SetupConfig {
@@ -67,6 +69,7 @@ export interface SetupConfig {
   lv: Difficulty;
   me: Color;
   ranked: boolean;
+  gameMode: GameMode;
 }
 
 export interface Premove {

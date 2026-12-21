@@ -1,4 +1,4 @@
-import { fresh, legal, sqn, tryMove } from '../shared/engine';
+import { fresh, freezeDurationForCd, legal, sqn, tryMove } from '../shared/engine';
 import type { Color, PromoPiece } from '../shared/types';
 import { aiPick } from './ai';
 import { AU, sfx } from './audio';
@@ -63,10 +63,16 @@ export function execMove(
 ): boolean {
   const S = app.S;
   if (!S || S.status !== 'play') return false;
+  const hadFreeze = !!S.supreme?.freeze;
   const c0: Record<Color, boolean> = { ...S.check };
   const now = performance.now();
   const r = tryMove(S, c, from, to, now, promo);
   if (!r.ok) {
+    if (r.why === 'frozen') {
+      sfx('deny', app.OPT.uiSfx);
+      say(`${app.P[c]} is FROZEN during Checkmate Freeze!`);
+      return false;
+    }
     if (wasPremove) {
       sfx('premoveCancel', app.OPT.uiSfx);
       say(`${app.P[c]}: queued premove became illegal`);
@@ -75,6 +81,13 @@ export function execMove(
   }
   if (wasPremove) sfx('premoveExec', app.OPT.uiSfx);
   fxMove(c, from, to, c0, wasPremove);
+  if (!hadFreeze && S.supreme?.freeze) {
+    const fz = S.supreme.freeze;
+    app.Q[fz.frozen] = [];
+    closePromoPicker();
+    sfx('freeze', app.OPT.uiSfx);
+    say(`❄ CHECKMATE FREEZE! ${app.P[fz.attacker]} gets ${(fz.durMs / 1000).toFixed(0)}s to capture!`);
+  }
   S.sel[c] = null;
   render();
   if ((S.status as string) === 'over') finishLocalGame();
@@ -85,6 +98,11 @@ export function attemptMove(c: Color, from: number, to: number): boolean {
   const S = app.S;
   if (!S || S.status !== 'play') return false;
   const now = performance.now();
+  if (S.supreme?.freeze && S.supreme.freeze.frozen === c && now < S.supreme.freeze.until) {
+    sfx('deny', app.OPT.uiSfx);
+    say(`${app.P[c]} is FROZEN — wait for Royal Reprieve!`);
+    return false;
+  }
   const onCd = now < S.ready[c];
   const onRec = (S.rec[from] || 0) > now;
   const hasQueue = app.Q[c].length > 0;
@@ -125,15 +143,22 @@ export function aiStep(): void {
   if (!S || S.status !== 'play' || !app.MODE.ai || (m && !m.hidden)) return;
   const c = app.MODE.ai;
   const now = performance.now();
+  if (S.supreme?.freeze && S.supreme.freeze.frozen === c && now < S.supreme.freeze.until) {
+    app.AI.t = 0;
+    return;
+  }
   if (now < S.ready[c]) {
     app.AI.t = 0;
     return;
   }
-  if (!app.AI.t) {
-    app.AI.t = now + app.AI.d();
-    return;
+  const isFreezeAttacker = S.supreme?.freeze?.attacker === c && now < S.supreme.freeze.until;
+  if (!isFreezeAttacker) {
+    if (!app.AI.t) {
+      app.AI.t = now + app.AI.d();
+      return;
+    }
+    if (now < app.AI.t) return;
   }
-  if (now < app.AI.t) return;
   app.AI.t = 0;
   const mv = aiPick(S, c, app.MODE.lv);
   if (mv) execMove(c, mv[0], mv[1], 'Q', false);
@@ -149,6 +174,7 @@ export function startMatch(): void {
     ai: app.SET.vs ? (app.SET.me === 'w' ? 'b' : 'w') : null,
     lv: app.SET.lv,
     ranked: false,
+    gameMode: app.SET.gameMode,
   };
 
   const p1 = app.PROF.name || 'Player 1';
@@ -165,7 +191,12 @@ export function startMatch(): void {
   }
 
   app.FLIP = app.MODE.ai === 'w';
-  app.S = fresh(performance.now(), app.CD);
+  app.S = fresh(performance.now(), app.CD, app.SET.gameMode);
+  document.body.classList.toggle('mode-supreme', app.SET.gameMode === 'supreme');
+  if (app.SET.gameMode === 'supreme') {
+    const fzSec = (freezeDurationForCd(app.CD) / 1000).toFixed(0);
+    say(`CHESSER SUPREME — Capture all opposing pieces! (${fzSec}s Checkmate Freeze)`);
+  }
 
   const menu = $('menu');
   const game = $('game');
@@ -217,7 +248,7 @@ export function finishLocalGame(): void {
       moves: S.hist.length,
       caps: S.cap[mySide].length,
       durMs: dur,
-      mode: app.MODE.ai ? `AI (${app.MODE.lv})` : 'Local 2P',
+      mode: `${app.MODE.gameMode === 'supreme' ? 'Supreme · ' : ''}${app.MODE.ai ? `AI (${app.MODE.lv})` : 'Local 2P'}`,
       ts: Date.now(),
     },
     ...(app.PROF.recent || []),

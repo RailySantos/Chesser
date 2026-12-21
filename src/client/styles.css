@@ -210,7 +210,7 @@ main{animation:screenIn .3s cubic-bezier(.22,1,.36,1)}
    ============================================================================ */
 #menu{
   min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;
-  padding:64px 18px 20px;gap:11px;
+  padding:54px 18px 14px;gap:8px;
 }
 .menu-top-bar{
   position:fixed;top:calc(12px + env(safe-area-inset-top,0px));right:18px;left:18px;
@@ -245,7 +245,7 @@ main{animation:screenIn .3s cubic-bezier(.22,1,.36,1)}
 .brand-block{text-align:center;display:flex;flex-direction:column;align-items:center;gap:5px}
 .logo-wrap{position:relative;padding:0 12px}
 .logo{
-  font:400 clamp(3rem,10vw,5.8rem)/.86 Bungee,Impact,sans-serif;
+  font:400 clamp(2.8rem,8.5vw,4.9rem)/.86 Bungee,Impact,sans-serif;
   color:#fff6e0;letter-spacing:.035em;transform:rotate(-2.2deg);margin:0;
   text-shadow:0 3px 0 #d59d3c,0 6px 0 #975f24,0 10px 0 #4d2d16,0 20px 30px #000b;
   -webkit-text-stroke:2.5px #42240f;
@@ -300,6 +300,59 @@ main{animation:screenIn .3s cubic-bezier(.22,1,.36,1)}
 .mode-txt strong{font-size:.94rem;line-height:1.15;color:#2a1507}
 .mode-txt small{font-size:.74rem;font-weight:600;color:#5a3719;text-shadow:none}
 
+.mode-btn.supreme-btn{
+  grid-column:1/-1;padding:10px 14px;
+  background:linear-gradient(100deg,#7c1d21 0%,#a83a24 45%,#c98424 100%);
+  border:2.5px solid #f7d779;color:#fff7e2;
+  box-shadow:inset 0 2px 0 #fff4cf55,0 5px 0 #4d1314,0 12px 24px #0008;
+}
+.mode-btn.supreme-btn:hover:not(:disabled){filter:brightness(1.08)}
+.mode-btn.supreme-btn .mode-txt strong{color:#fff7e2;font-family:Bungee,Impact,sans-serif;letter-spacing:.04em}
+.mode-btn.supreme-btn .mode-txt small{color:#ffe6b5}
+.mode-ico-wrap.supreme-ico{background:linear-gradient(180deg,#f7d779,#cb8920);color:#3a140d;border-color:#fff2cc}
+
+/* CHESSER SUPREME — Survival Mode & Non-Obstructive Checkmate Freeze */
+.supreme-hud{
+  padding:7px 12px;border-radius:12px;margin-bottom:16px;
+  background:linear-gradient(95deg,#183654,#2a5478,#183654);
+  border:2px solid #7ad2ff;box-shadow:0 6px 18px #0007,0 0 18px #5ec8ff44;
+  color:#eaf8ff;font-size:.82rem;
+}
+.supreme-hud .sup-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.supreme-hud .sup-idle{color:#ffe9b8}
+.supreme-hud .sup-rem{font:700 .76rem/1 "Chakra Petch",monospace;color:#f7d779;white-space:nowrap}
+.supreme-hud .sup-time{
+  font:800 .95rem/1 "Chakra Petch",monospace;color:#fff;
+  background:#0e253b;border:1.5px solid #7ad2ff;border-radius:8px;padding:3px 8px;min-width:48px;text-align:center;
+}
+.supreme-hud .sup-bar{height:6px;background:#0a1c2e;border-radius:999px;overflow:hidden;margin-top:6px;border:1px solid #4fa6d6}
+.supreme-hud .sup-fill{display:block;height:100%;background:linear-gradient(90deg,#7ad2ff,#f7d779);transition:width .08s linear}
+.board-shell.is-frozen{
+  box-shadow:0 0 0 4px #8ee0ff,0 0 0 14px #1d4f78,0 0 0 18px #f5ce62,0 0 48px 10px #68c8ffaa,0 28px 52px #000c;
+  animation:fzPulse 1s ease-in-out infinite alternate;
+}
+@keyframes fzPulse{
+  from{filter:saturate(1)}
+  to{filter:saturate(1.12)}
+}
+.sq.frozen-king{
+  background-image:radial-gradient(circle,#7ed8ffdd 22%,#2670a399 68%,transparent 85%);
+  box-shadow:inset 0 0 0 3.5px #d9f4ff;
+}
+.sq.frozen-king .pc{filter:drop-shadow(0 0 8px #8ee0ff)}
+.sq.reprieve-king{
+  background-image:radial-gradient(circle,#f7d779cc 20%,transparent 72%);
+  box-shadow:inset 0 0 0 4px #fff2ba;
+}
+.card.is-frozen{
+  border-color:#7ad2ff;box-shadow:0 0 0 2px #7ad2ff99,0 0 20px #5ec8ff55,var(--shadow-card);
+  background:linear-gradient(170deg,#2d4860,#1d3145);
+}
+.st.fz{color:#9ae4ff;letter-spacing:.06em}
+.status-pill.is-freeze-pill{color:#9ae4ff}
+.mode-badge.supreme-badge{background:linear-gradient(180deg,#7f2224,#501517);color:#ffe49a;border-color:#f5ce62}
+body.mode-supreme .match-bar{border-color:#c98a38}
+
 .menu-divider{height:2px;border-radius:2px;background:linear-gradient(90deg,transparent,#9e6d3d66,transparent);margin:2px 0}
 .menu-secondary{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}
 .nav-tile{
@@ -325,8 +378,8 @@ main{animation:screenIn .3s cubic-bezier(.22,1,.36,1)}
 #game{padding:14px 16px 22px;max-width:1420px;margin:0 auto}
 .game-grid{
   display:grid;
-  grid-template-columns:minmax(240px,290px) minmax(300px,min(640px,calc(100svh - 122px))) minmax(250px,310px);
-  gap:18px;align-items:start;justify-content:center;
+  grid-template-columns:minmax(225px,270px) minmax(300px,min(620px,calc(100svh - 172px))) minmax(235px,285px);
+  gap:14px;align-items:start;justify-content:center;
 }
 .col-left,.col-right{display:flex;flex-direction:column;gap:12px}
 .col-center{display:flex;flex-direction:column;gap:10px;align-items:stretch}
@@ -575,7 +628,7 @@ main{animation:screenIn .3s cubic-bezier(.22,1,.36,1)}
 @keyframes gh{0%{transform:none;filter:none}25%{transform:scale(1.15) rotate(-8deg);filter:brightness(2)}100%{transform:translateY(42%) scale(.15) rotate(48deg);opacity:0}}
 
 #msg{
-  min-height:1.45em;text-align:center;color:var(--gold-hi);font-weight:700;font-size:.9rem;
+  min-height:1.45em;margin-top:16px;text-align:center;color:var(--gold-hi);font-weight:700;font-size:.9rem;
   text-shadow:0 2px 4px #0009;
 }
 

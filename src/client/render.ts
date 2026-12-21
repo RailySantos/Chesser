@@ -425,6 +425,12 @@ export function render(): void {
     const recLeft = (S.rec[i] || 0) - now;
     if (recLeft > 0) k += ' rec';
     if (S.why === 'mate' && p && p[1] === 'K' && S.check[p[0] as Color]) k += ' mate';
+    if (S.supreme?.freeze && S.supreme.freeze.frozen === p?.[0] && p[1] === 'K') {
+      k += ' frozen-king';
+    }
+    if (S.supreme?.lastReprieve && S.supreme.lastReprieve.to === i && now - S.supreme.lastReprieve.at < 1400) {
+      k += ' reprieve-king';
+    }
 
     const vacatedByW = projs.w.vacated.has(i);
     const vacatedByB = projs.b.vacated.has(i);
@@ -490,6 +496,27 @@ export function render(): void {
   if (bd) bd.innerHTML = h;
   renderPremoveOverlay();
 
+  const shell = $('board-shell');
+  const fz = S.mode === 'supreme' ? S.supreme?.freeze || null : null;
+  if (shell) shell.classList.toggle('is-frozen', !!fz && S.status === 'play');
+  const supHud = $('supreme-hud');
+  if (supHud) {
+    if (fz && S.status === 'play') {
+      const fzLeft = Math.max(0, fz.until - now);
+      const pct = Math.max(0, Math.min(100, (fzLeft / fz.durMs) * 100));
+      supHud.hidden = false;
+      supHud.innerHTML = `<div class="sup-row"><span>❄ <b>CHECKMATE FREEZE</b> — ${escHtml(app.P[fz.attacker])} captures!</span><span class="sup-time">${(fzLeft / 1000).toFixed(1)}s</span></div><div class="sup-bar"><i class="sup-fill" style="width:${pct.toFixed(1)}%"></i></div>`;
+    } else if (S.mode === 'supreme' && S.status === 'play') {
+      const wRem = S.b.filter((x) => x && x[0] === 'w' && x[1] !== 'K').length;
+      const bRem = S.b.filter((x) => x && x[0] === 'b' && x[1] !== 'K').length;
+      supHud.hidden = false;
+      supHud.innerHTML = `<div class="sup-row sup-idle"><span>★ <b>CHESSER SUPREME</b> — Eliminate all opposing pieces</span><span class="sup-rem">W: ${wRem} · B: ${bRem} left</span></div>`;
+    } else {
+      supHud.hidden = true;
+      supHud.innerHTML = '';
+    }
+  }
+
   const mat = calcMaterial(S);
   const topColor: Color = app.FLIP ? 'w' : 'b';
   const botColor: Color = app.FLIP ? 'b' : 'w';
@@ -517,26 +544,42 @@ export function render(): void {
       S.status === 'over'
         ? S.why === 'mate'
           ? 'CHECKMATE!'
-          : S.why === 'resign'
-            ? 'RESIGNATION'
-            : S.why === 'king-captured'
-              ? 'KING REMOVED!'
-              : S.why === 'insufficient'
-                ? 'DRAW — INSUFFICIENT'
-                : S.why === 'repetition'
-                  ? 'DRAW — REPETITION'
-                  : S.why === 'fifty-move'
-                    ? 'DRAW — NO PROGRESS'
-                    : S.why === 'kings-removed'
-                      ? 'DRAW — KINGS REMOVED'
-                      : 'DRAW — STALEMATE'
-        : cks.join(' · ') || 'In Play — No Turns';
-    stEl.className = 'status-pill' + (cks.length && S.status === 'play' ? ' in-check' : '');
+          : S.why === 'elimination'
+            ? 'TOTAL ELIMINATION!'
+            : S.why === 'survival-ko'
+              ? 'SURVIVAL KNOCKOUT!'
+              : S.why === 'stalled-siege'
+                ? 'DRAW — STALLED SIEGE'
+                : S.why === 'resign'
+                  ? 'RESIGNATION'
+                  : S.why === 'king-captured'
+                    ? 'KING REMOVED!'
+                    : S.why === 'insufficient'
+                      ? 'DRAW — INSUFFICIENT'
+                      : S.why === 'repetition'
+                        ? 'DRAW — REPETITION'
+                        : S.why === 'fifty-move'
+                          ? 'DRAW — NO PROGRESS'
+                          : S.why === 'kings-removed'
+                            ? 'DRAW — KINGS REMOVED'
+                            : 'DRAW — STALEMATE'
+        : fz
+          ? `❄ ${fz.frozen === 'w' ? 'WHITE' : 'BLACK'} FROZEN`
+          : cks.join(' · ') || (S.mode === 'supreme' ? 'Survival — Capture All!' : 'In Play — No Turns');
+    stEl.className =
+      'status-pill' +
+      (fz && S.status === 'play'
+        ? ' is-freeze-pill'
+        : cks.length && S.status === 'play'
+          ? ' in-check'
+          : '');
   }
 
   const modeBadge = $('mode-badge');
   if (modeBadge) {
-    modeBadge.textContent = app.MODE.ai ? `Vs AI (${app.MODE.lv})` : 'Local 2P';
+    const base = app.MODE.ai ? `AI (${app.MODE.lv})` : 'Local 2P';
+    modeBadge.textContent = S.mode === 'supreme' ? `★ SUPREME · ${base}` : base;
+    modeBadge.classList.toggle('supreme-badge', S.mode === 'supreme');
   }
 
   const liveStats = $('live-stats');
