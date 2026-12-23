@@ -42,6 +42,7 @@ export type DmMsg = Extract<ServerMsg, { t: 'dm' }>;
 
 export interface OnlineCallbacks {
   onConnChange(st: ConnStatus): void;
+  onPingUpdate(ms: number | null): void;
   onAuthUpdate(you: PlayerPublic, isGuest: boolean): void;
   onQueued(info: { mode: GameMode; cdMs: number; ranked: boolean }): void;
   onRoomCreated(info: { code: string; mode: GameMode; cdMs: number; ranked: boolean }): void;
@@ -58,13 +59,14 @@ export interface OnlineCallbacks {
 }
 
 const AUTH_TOKEN_KEY = 'chesser_auth_token_v1';
-const KEEPALIVE_INTERVAL_MS = 25_000;
+const KEEPALIVE_INTERVAL_MS = 12_000;
 const RECONNECT_BASE_MS = 1_000;
 const RECONNECT_MAX_MS = 10_000;
 
 let callbacks: Partial<OnlineCallbacks> = {};
 let ws: WebSocket | null = null;
 let connStatus: ConnStatus = 'offline';
+let lastPingMs: number | null = null;
 let intentionalClose = false;
 let reconnectAttempt = 0;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -317,13 +319,32 @@ export async function logoutAccount(): Promise<void> {
   disconnectOnline();
 }
 
+export function isAndroidAppShell(): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    /ChesserAndroidApp/i.test(navigator.userAgent || '')
+  );
+}
+
+export function applyNativeAuthToken(token: string): void {
+  if (!token || !token.trim()) return;
+  writeAuthToken(token.trim());
+  currentIsGuest = false;
+  disconnectOnline();
+  void connectOnline();
+}
+
 export function getGoogleAuthUrl(upgradeGuest: boolean): string {
+  const params = new URLSearchParams();
   if (upgradeGuest && app.PROF.id && app.PROF.secret) {
-    return `/api/auth/google?upgradeGuestId=${encodeURIComponent(
-      app.PROF.id
-    )}&secret=${encodeURIComponent(app.PROF.secret)}`;
+    params.set('upgradeGuestId', app.PROF.id);
+    params.set('secret', app.PROF.secret);
   }
-  return '/api/auth/google';
+  if (isAndroidAppShell()) {
+    params.set('platform', 'android');
+  }
+  const qs = params.toString();
+  return qs ? `/api/auth/google?${qs}` : '/api/auth/google';
 }
 
 /* ---------- Resilient WebSocket Controller ---------- */
@@ -334,6 +355,10 @@ export function setOnlineCallbacks(cb: Partial<OnlineCallbacks>): void {
 
 export function getConnStatus(): ConnStatus {
   return connStatus;
+}
+
+export function getPingMs(): number | null {
+  return lastPingMs;
 }
 
 export function isOnlineConnected(): boolean {
@@ -376,6 +401,16 @@ function handleServerMessage(msg: ServerMsg): void {
       syncProfileFromServer(msg.you);
       callbacks.onAuthUpdate?.(msg.you, isGuest);
       setStatus('connected');
+      sendRaw({ t: 'ping', ts: Date.now() });
+      return;
+    }
+
+    case 'pong': {
+      if (typeof msg.ts === 'number' && msg.ts > 0) {
+        const rtt = Math.max(1, Math.min(9999, Math.round(Date.now() - msg.ts)));
+        lastPingMs = rtt;
+        callbacks.onPingUpdate?.(rtt);
+      }
       return;
     }
 
@@ -575,6 +610,8 @@ export async function connectOnline(): Promise<boolean> {
   socket.addEventListener('close', () => {
     if (ws !== socket) return;
     ws = null;
+    lastPingMs = null;
+    callbacks.onPingUpdate?.(null);
     if (pingTimer !== null) {
       clearInterval(pingTimer);
       pingTimer = null;

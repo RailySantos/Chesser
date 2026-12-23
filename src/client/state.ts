@@ -137,6 +137,8 @@ export function applyVisualPrefs(): void {
   document.body.classList.toggle('noanim', app.OPT.anim === 'off');
   document.body.classList.toggle('subtleanim', app.OPT.anim === 'subtle');
   document.body.classList.toggle('custom-cursor', !!app.OPT.cursor);
+  document.body.classList.toggle('hide-coords', app.OPT.coords === false);
+  document.body.classList.toggle('high-contrast', !!app.OPT.highContrast);
 }
 
 export function cardElFor(color: Color): HTMLElement | null {

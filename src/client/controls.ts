@@ -537,7 +537,7 @@ export function startMatch(): void {
     app.P.b = p2;
   }
 
-  app.FLIP = app.MODE.ai === 'w';
+  app.FLIP = app.OPT.orientation === 'white' ? false : app.MODE.ai === 'w';
   app.S = fresh(performance.now(), app.CD, app.SET.gameMode);
   app.REPLAY_FRAMES = [createInitialReplayFrame(app.S)];
   document.body.classList.toggle('mode-supreme', app.SET.gameMode === 'supreme');
@@ -552,6 +552,8 @@ export function startMatch(): void {
   if (menu) menu.hidden = true;
   if (game) game.hidden = false;
   if (m) m.hidden = true;
+  const netPill = $('match-net-pill');
+  if (netPill) netPill.hidden = true;
 
   render();
   gameLoopHook?.(true);
@@ -714,7 +716,9 @@ export function applyOnlineState(msg: StateMsg): void {
 
   app.P.w = msg.players.w?.name || 'White';
   app.P.b = msg.players.b?.name || 'Black';
-  if (isNewMatch) app.FLIP = myColor === 'b';
+  if (isNewMatch) {
+    app.FLIP = app.OPT.orientation === 'white' ? false : myColor === 'b';
+  }
 
   const rec: Record<number, number> = {};
   for (const k of Object.keys(msg.recIn)) {

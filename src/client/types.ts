@@ -16,6 +16,8 @@ export type PieceTheme = 'classic' | 'royal' | 'parchment';
 export type ThreatMode = 'off' | 'basic' | 'full';
 export type Difficulty = 'easy' | 'medium' | 'hard';
 
+export type BoardOrientationPref = 'auto' | 'white';
+
 export interface VisualOptions {
   anim: AnimMode;
   board: BoardTheme;
@@ -25,6 +27,11 @@ export interface VisualOptions {
   autoQueen: boolean;
   cursor: boolean;
   uiSfx: boolean;
+  moveTrail: boolean;
+  lastMoveHl: boolean;
+  coords: boolean;
+  orientation: BoardOrientationPref;
+  highContrast: boolean;
 }
 
 export interface LocalRecentMatch {

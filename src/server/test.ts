@@ -8,6 +8,7 @@ import * as A from '../shared/atmosphere';
 import * as C from '../shared/combo';
 import * as E from '../shared/engine';
 import * as M from '../shared/missions';
+import * as PZ from '../shared/puzzles';
 import * as R from '../shared/ranks';
 import * as RP from '../shared/replay';
 import * as AUTH from './auth';
@@ -905,6 +906,203 @@ async function runIntegration(): Promise<void> {
       'phase2: stateless HMAC OAuth state token verifies and rejects tampering',
       verifiedState !== null && verifiedState.upgradeGuestId === g1.id && tamperedState === null
     );
+    const androidStateToken = AUTH.createOAuthStateToken(g1.id, 'android');
+    const verifiedAndroidState = AUTH.verifyOAuthStateToken(androidStateToken);
+    t(
+      'phase4: Android OAuth state token preserves appReturn=android and upgradeGuestId',
+      verifiedAndroidState !== null &&
+        verifiedAndroidState.upgradeGuestId === g1.id &&
+        verifiedAndroidState.appReturn === 'android'
+    );
+
+    // 4d. Phase 1 Daily Speed Puzzle tests (all 30 puzzles, UTC determinism, anti-cheat, leaderboard & restart persistence)
+    {
+      let allValid = PZ.DAILY_PUZZLES.length === 30;
+      let wrongRejected = true;
+      for (const p of PZ.DAILY_PUZZLES) {
+        const s0 = PZ.parsePuzzleFen(p.fen);
+        const opp = p.side === 'w' ? 'b' : 'w';
+        const wk = s0.b.indexOf('wK');
+        const bk = s0.b.indexOf('bK');
+        if (wk < 0 || bk < 0) allValid = false;
+        if (E.attacked(s0, opp === 'w' ? wk : bk, p.side)) allValid = false;
+
+        const playerMoves: string[] = [];
+        for (let idx = 0; idx < p.solution.length; idx += 2) {
+          playerMoves.push(p.solution[idx]);
+        }
+        if (!PZ.verifyPuzzleSubmission(p, playerMoves)) allValid = false;
+
+        let snap = PZ.cloneSnap(s0);
+        for (let step = 0; step < playerMoves.length; step++) {
+          const u = PZ.parseUci(playerMoves[step]);
+          if (!u) {
+            allValid = false;
+            break;
+          }
+          const r = PZ.checkPuzzleStep(p, snap, step, u.from, u.to, u.promo);
+          if (!r.ok || !r.nextSnap) {
+            allValid = false;
+            break;
+          }
+          snap = r.nextSnap;
+        }
+        if ((p.theme === 'Mate in 1' || p.theme === 'Mate in 2') && !PZ.isCheckmateFor(snap, opp)) {
+          allValid = false;
+        }
+
+        // Verify an obviously wrong move is rejected cleanly
+        if (PZ.verifyPuzzleSubmission(p, ['a1a2'])) wrongRejected = false;
+      }
+      t('daily-puzzle: all 30 curated puzzles are valid, legal, and verified against chess engine', allValid);
+      t('daily-puzzle: wrong moves are rejected cleanly across all 30 puzzles', wrongRejected);
+
+      const d1 = PZ.getDailyPuzzleForDay('2026-12-23');
+      const d1Again = PZ.getDailyPuzzleForDay('2026-12-23');
+      const d2 = PZ.getDailyPuzzleForDay('2026-12-24');
+      t(
+        'daily-puzzle: deterministic 00:00 UTC scheduler returns identical puzzle for same day and rotates next day',
+        d1.id === d1Again.id && d1.id !== d2.id
+      );
+
+      // Multiple accounts receive the exact same daily puzzle from the server
+      const dpA = (await (
+        await fetch(`${baseUrl}/api/daily-puzzle?id=${g1.id}&secret=${g1.secret}`)
+      ).json()) as {
+        utcDay: string;
+        puzzle: { id: string };
+        leaderboard: unknown[];
+      };
+      const dpB = (await (
+        await fetch(`${baseUrl}/api/daily-puzzle?id=${g2.id}&secret=${g2.secret}`)
+      ).json()) as {
+        utcDay: string;
+        puzzle: { id: string };
+      };
+      t(
+        'daily-puzzle: multiple accounts receive identical server-scheduled daily puzzle',
+        dpA.utcDay === dpB.utcDay && dpA.puzzle.id === dpB.puzzle.id
+      );
+
+      const activePuzzle = PZ.getPuzzleById(dpA.puzzle.id)!;
+      const activeMoves: string[] = [];
+      for (let idx = 0; idx < activePuzzle.solution.length; idx += 2) {
+        activeMoves.push(activePuzzle.solution[idx]);
+      }
+
+      // Start attempts for Ann and Bob
+      const stA = (await (
+        await fetch(`${baseUrl}/api/daily-puzzle/start`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: g1.id, secret: g1.secret }),
+        })
+      ).json()) as { attemptToken: string };
+      const stB = (await (
+        await fetch(`${baseUrl}/api/daily-puzzle/start`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: g2.id, secret: g2.secret }),
+        })
+      ).json()) as { attemptToken: string };
+
+      // Tampered token & invalid solution rejected
+      const badTokResp = await fetch(`${baseUrl}/api/daily-puzzle/submit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: g1.id,
+          secret: g1.secret,
+          attemptToken: stA.attemptToken + 'tamper',
+          moves: activeMoves,
+        }),
+      });
+      const badSolResp = await fetch(`${baseUrl}/api/daily-puzzle/submit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: g1.id,
+          secret: g1.secret,
+          attemptToken: stA.attemptToken,
+          moves: ['a1a2'],
+        }),
+      });
+      t(
+        'daily-puzzle: server rejects tampered attempt tokens and invalid solutions',
+        badTokResp.status === 400 && badSolResp.status === 400
+      );
+
+      // Valid submission for Ann (try submitting fake 1ms client time -> server enforces real elapsed >= 250ms!)
+      await sleep(300);
+      const subAResp = await fetch(`${baseUrl}/api/daily-puzzle/submit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: g1.id,
+          secret: g1.secret,
+          attemptToken: stA.attemptToken,
+          moves: activeMoves,
+          clientTimeMs: 1,
+          mistakes: 0,
+          usedHint: false,
+        }),
+      });
+      const subA = (await subAResp.json()) as {
+        ok: boolean;
+        verified: boolean;
+        run: { timeMs: number; score: number };
+        stats: { currentStreak: number; solvedCount: number };
+        myRank: number;
+      };
+      t(
+        'daily-puzzle: valid submission verified, streak incremented, and fake 1ms client time rejected',
+        subAResp.status === 200 &&
+          subA.verified === true &&
+          subA.run.timeMs >= 250 &&
+          subA.stats.currentStreak === 1 &&
+          subA.stats.solvedCount === 1 &&
+          subA.myRank === 1
+      );
+
+      // Duplicate replay of same attemptToken blocked (HTTP 409)
+      const dupResp = await fetch(`${baseUrl}/api/daily-puzzle/submit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: g1.id,
+          secret: g1.secret,
+          attemptToken: stA.attemptToken,
+          moves: activeMoves,
+        }),
+      });
+      t('daily-puzzle: duplicate replay of attempt token rejected (409)', dupResp.status === 409);
+
+      // Bob finishes slightly later -> leaderboard ranks Ann #1 and Bob #2 cleanly
+      await sleep(400);
+      const subBResp = await fetch(`${baseUrl}/api/daily-puzzle/submit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: g2.id,
+          secret: g2.secret,
+          attemptToken: stB.attemptToken,
+          moves: activeMoves,
+          mistakes: 1,
+          usedHint: true,
+        }),
+      });
+      const subB = (await subBResp.json()) as {
+        leaderboard: Array<{ playerId: string; rank: number; timeMs: number }>;
+      };
+      t(
+        'daily-puzzle: daily leaderboard ranks fastest verified solvers accurately with zero duplicates',
+        subBResp.status === 200 &&
+          subB.leaderboard.length === 2 &&
+          subB.leaderboard[0].playerId === g1.id &&
+          subB.leaderboard[1].playerId === g2.id &&
+          subB.leaderboard[0].timeMs <= subB.leaderboard[1].timeMs
+      );
+    }
 
     // 5. Auth foundation direct checks (HMAC sessions, logout, safe Guest-to-Google upgrade)
     const testDbFile = path.join(os.tmpdir(), 'chesser-auth-test.json');
@@ -966,9 +1164,20 @@ async function runIntegration(): Promise<void> {
       const afterRestartMatches = (await (
         await fetch(`${baseUrl}/api/matches?id=${g1.id}&secret=${g1.secret}`)
       ).json()) as { matches: unknown[] };
+      const afterRestartPuzzle = (await (
+        await fetch(`${baseUrl}/api/daily-puzzle?id=${g1.id}&secret=${g1.secret}`)
+      ).json()) as {
+        myRun: { solved: boolean } | null;
+        myStats: { currentStreak: number } | null;
+        leaderboard: unknown[];
+      };
       t(
-        'mp1: server restart preserves accounts, friends, DMs, and saved online replays',
-        afterRestartDm.messages.length === 1 && afterRestartMatches.matches.length >= 1
+        'mp1: server restart preserves accounts, friends, DMs, saved replays, and daily puzzle streaks/leaderboard',
+        afterRestartDm.messages.length === 1 &&
+          afterRestartMatches.matches.length >= 1 &&
+          afterRestartPuzzle.myRun?.solved === true &&
+          afterRestartPuzzle.myStats?.currentStreak === 1 &&
+          afterRestartPuzzle.leaderboard.length === 2
       );
     } finally {
       srv2.kill();

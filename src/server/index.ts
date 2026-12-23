@@ -55,6 +55,7 @@ import {
   normalizeCooldown,
   normalizeGameMode,
 } from './matchmaking';
+import { handleDailyPuzzleRoutes } from './daily-puzzle';
 import { extractBearerToken, handleSocialAndAuthRoutes } from './social';
 
 const GRACE_MS = Number(process.env.RECONNECT_GRACE_MS) || 60000;
@@ -739,6 +740,17 @@ async function main(): Promise<void> {
         json(res, 200, { serverNow, utcDay: new Date(serverNow).toISOString().slice(0, 10) });
         return;
       }
+
+      const handledDailyPuzzle = await handleDailyPuzzleRoutes({
+        req,
+        res,
+        u,
+        db,
+        readBody: () => readBody(req),
+        json,
+        authenticate,
+      });
+      if (handledDailyPuzzle) return;
 
       // Delegate Phase 1 Auth, DM, Friend Invites, Block, and Matches/Replay routes to social.ts
       const handledSocial = await handleSocialAndAuthRoutes({

@@ -29,9 +29,13 @@ function getGoogleRedirectUri(): string {
   return `${base}/api/auth/google/callback`;
 }
 
-export function createOAuthStateToken(upgradeGuestId?: string): string {
+export function createOAuthStateToken(
+  upgradeGuestId?: string,
+  appReturn?: 'android'
+): string {
   const payload = {
     upg: upgradeGuestId || undefined,
+    app: appReturn || undefined,
     exp: Date.now() + 10 * 60 * 1000,
     n: randomHex(8),
   };
@@ -43,7 +47,9 @@ export function createOAuthStateToken(upgradeGuestId?: string): string {
   return `${body}.${sig}`;
 }
 
-export function verifyOAuthStateToken(state: unknown): { upgradeGuestId?: string } | null {
+export function verifyOAuthStateToken(
+  state: unknown
+): { upgradeGuestId?: string; appReturn?: 'android' } | null {
   if (typeof state !== 'string') return null;
   const dot = state.indexOf('.');
   if (dot <= 0) return null;
@@ -60,12 +66,70 @@ export function verifyOAuthStateToken(state: unknown): { upgradeGuestId?: string
   try {
     const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as {
       upg?: string;
+      app?: string;
       exp?: number;
     };
     if (!parsed || typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) {
       return null;
     }
-    return { upgradeGuestId: typeof parsed.upg === 'string' ? parsed.upg : undefined };
+    return {
+      upgradeGuestId: typeof parsed.upg === 'string' ? parsed.upg : undefined,
+      appReturn: parsed.app === 'android' ? 'android' : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export interface PuzzleAttemptPayload {
+  utcDay: string;
+  puzzleId: string;
+  playerId: string;
+  startedAt: number;
+  nonce: string;
+}
+
+export function createPuzzleAttemptToken(p: Omit<PuzzleAttemptPayload, 'nonce'>): string {
+  const payload: PuzzleAttemptPayload = { ...p, nonce: randomHex(6) };
+  const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update('puzzle_attempt:' + body)
+    .digest('base64url');
+  return `${body}.${sig}`;
+}
+
+export function verifyPuzzleAttemptToken(token: unknown): PuzzleAttemptPayload | null {
+  if (typeof token !== 'string') return null;
+  const dot = token.indexOf('.');
+  if (dot <= 0) return null;
+  const body = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  if (!body || !sig) return null;
+  const expected = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update('puzzle_attempt:' + body)
+    .digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(body, 'base64url').toString('utf8')
+    ) as Partial<PuzzleAttemptPayload>;
+    if (
+      !parsed ||
+      typeof parsed.utcDay !== 'string' ||
+      typeof parsed.puzzleId !== 'string' ||
+      typeof parsed.playerId !== 'string' ||
+      typeof parsed.startedAt !== 'number' ||
+      typeof parsed.nonce !== 'string'
+    ) {
+      return null;
+    }
+    // Attempt tokens expire after 30 minutes
+    if (Date.now() - parsed.startedAt > 30 * 60 * 1000) return null;
+    return parsed as PuzzleAttemptPayload;
   } catch {
     return null;
   }

@@ -1,0 +1,1 @@
+{"name":"chesser-android","version":"1.0.0","private":true,"description":"Chesser Native Android App Wrapper (Capacitor) connected to live Chesser backend","dependencies":{"@capacitor/android":"^6.2.4","@capacitor/cli":"^6.2.4","@capacitor/core":"^6.2.4"}}

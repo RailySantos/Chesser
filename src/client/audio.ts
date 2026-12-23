@@ -35,6 +35,8 @@ export type SfxName =
 export interface AudioController {
   m: number;
   s: number;
+  bgmVol: number;
+  bgmOn: boolean;
   mute: boolean;
   c: AudioContext | null;
   mg: GainNode | null;
@@ -42,7 +44,7 @@ export interface AudioController {
   nb: AudioBuffer | null;
   init(): void;
   apply(): void;
-  set<K extends 'm' | 's' | 'mute'>(k: K, v: AudioController[K]): void;
+  set<K extends 'm' | 's' | 'bgmVol' | 'bgmOn' | 'mute'>(k: K, v: AudioController[K]): void;
 }
 
 type WebkitAudioWindow = Window & {
@@ -52,6 +54,8 @@ type WebkitAudioWindow = Window & {
 export const AU: AudioController = {
   m: 0.8,
   s: 0.9,
+  bgmVol: 0.45,
+  bgmOn: true,
   mute: false,
   c: null,
   mg: null,
@@ -94,7 +98,7 @@ export const AU: AudioController = {
     }
   },
 
-  set<K extends 'm' | 's' | 'mute'>(k: K, v: AudioController[K]): void {
+  set<K extends 'm' | 's' | 'bgmVol' | 'bgmOn' | 'mute'>(k: K, v: AudioController[K]): void {
     this[k] = v;
     this.apply();
   },

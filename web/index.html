@@ -156,6 +156,17 @@
           <small>Survival Mode · 4s Checkmate Freeze &amp; Royal Reprieve</small>
         </span>
       </button>
+
+      <button type="button" class="mode-btn daily-btn" data-a="daily-puzzle">
+        <span class="mode-ico-wrap daily-ico">
+          <svg class="px-svg" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="3" fill="#8A5D3B" stroke="#24160E" stroke-width="1.4"/><rect x="4" y="18" width="16" height="3" fill="#8A5D3B" stroke="#24160E" stroke-width="1.4"/><path d="M6 6h12l-5 6 5 6H6l5-6-5-6z" fill="#FAF7F1" stroke="#24160E" stroke-width="1.5"/><rect x="9" y="15" width="6" height="3" fill="#DFBA78"/></svg>
+        </span>
+        <span class="mode-txt">
+          <strong>Daily Speed Puzzle</strong>
+          <small id="daily-puzzle-sub">Win in 10 Seconds · Resets Daily at 00:00 UTC</small>
+        </span>
+        <span class="daily-badge is-new" id="daily-puzzle-badge">NEW · 10s</span>
+      </button>
     </div>
 
     <div class="menu-divider"></div>
@@ -217,11 +228,13 @@
       <div class="panel match-bar">
         <span class="timer-pill" id="match-timer">00:00</span>
         <span class="status-pill" id="match-status">In Play — No Turns</span>
+        <span class="net-pill" id="match-net-pill" hidden aria-live="polite"></span>
         <span class="mode-badge" id="mode-badge">Local 2P</span>
       </div>
       <div id="supreme-hud" class="supreme-hud" hidden aria-live="assertive"></div>
       <div class="board-shell" id="board-shell">
         <div id="board" role="grid" aria-label="Chesser Real-Time Chessboard"></div>
+        <svg id="board-trail-overlay" class="trail-overlay" viewBox="0 0 800 800" aria-hidden="true"></svg>
         <svg id="board-overlay" viewBox="0 0 800 800" aria-hidden="true"></svg>
         <div id="combo-fx" class="combo-fx" aria-live="polite"></div>
       </div>
@@ -261,6 +274,34 @@
     </aside>
   </div>
 </main>
+
+<!-- DAILY SPEED PUZZLE SCREEN (Dedicated 3-Column Tabletop Layout) -->
+<main id="puzzle" hidden>
+  <div class="pz-grid">
+    <aside class="col-left" id="pz-left"></aside>
+
+    <section class="col-center">
+      <div class="panel match-bar pz-match-bar">
+        <span class="timer-pill" id="pz-timer">0.0s</span>
+        <span class="status-pill" id="pz-status">Daily Speed Puzzle</span>
+        <span class="mode-badge" id="pz-mode-badge">Daily</span>
+      </div>
+      <div class="pz-par-track" aria-label="Speed Target Progress">
+        <i id="pz-par-fill"></i>
+      </div>
+      <div class="board-shell" id="pz-board-shell">
+        <div id="pz-board" class="pz-board" role="grid" aria-label="Daily Speed Puzzle Chessboard"></div>
+        <svg id="pz-trail-overlay" class="trail-overlay" viewBox="0 0 800 800" aria-hidden="true"></svg>
+      </div>
+      <div id="pz-result-banner" hidden></div>
+    </section>
+
+    <aside class="col-right" id="pz-right"></aside>
+  </div>
+</main>
+
+<!-- Global Quick Music Toggle (accessible on Menu, Matches & Daily Puzzle) -->
+<button type="button" class="music-fab is-on" id="music-fab" data-a="toggle-music" title="Cozy Background Music: ON (Click to mute)" aria-label="Toggle Background Music" aria-pressed="true">♪</button>
 
 <!-- Modal & Toast -->
 <div class="modal" id="m" hidden role="dialog" aria-modal="true"><div class="box" id="mb"></div></div>

@@ -4,6 +4,7 @@ import { captureReplayFrame } from '../shared/replay';
 import { isAvatarId, isPromoPiece, type Color, type GameMode } from '../shared/types';
 import { aiPick } from './ai';
 import { AU, sfx, type SfxName } from './audio';
+import { BGM } from './music';
 import {
   aiStep,
   applyOnlineState,
@@ -42,11 +43,14 @@ import {
   type SupremeTarget,
 } from './modals';
 import {
+  applyNativeAuthToken,
   connectOnline,
   consumeAuthHashFromUrl,
   ensureServerIdentity,
   getAuthBody,
   getAuthHeaders,
+  getConnStatus,
+  getPingMs,
   isGuestSession,
   isOnlineConnected,
   sendCreateRoom,
@@ -70,6 +74,12 @@ import {
   showIncomingInviteToast,
   type DmEntry,
 } from './online-ui';
+import {
+  closeDailyPuzzle,
+  initDailyPuzzleMenuBadge,
+  isDailyPuzzleOpen,
+  openDailyPuzzle,
+} from './puzzle';
 import {
   getRecDomEntry,
   getSquareEl,
@@ -105,7 +115,14 @@ import {
   replayTogglePlay,
 } from './replay';
 import { getTutorialStep, runCooldownDemo } from './tutorial';
-import type { AnimMode, BoardTheme, Difficulty, PieceTheme, ThreatMode } from './types';
+import type {
+  AnimMode,
+  BoardOrientationPref,
+  BoardTheme,
+  Difficulty,
+  PieceTheme,
+  ThreatMode,
+} from './types';
 
 /* ============================================================================
    ON-DEMAND 60FPS GAME LOOP (0% IDLE CPU ON MAIN MENU, ZERO PER-FRAME QUERIES)
@@ -734,6 +751,11 @@ function bindGlobalEvents(): void {
       else if (k === 'autoQueen') app.OPT.autoQueen = v === 'true';
       else if (k === 'cursor') app.OPT.cursor = v === 'true';
       else if (k === 'uiSfx') app.OPT.uiSfx = v === 'true';
+      else if (k === 'moveTrail') app.OPT.moveTrail = v === 'true';
+      else if (k === 'lastMoveHl') app.OPT.lastMoveHl = v === 'true';
+      else if (k === 'coords') app.OPT.coords = v === 'true';
+      else if (k === 'orientation') app.OPT.orientation = v === 'white' ? 'white' : ('auto' as BoardOrientationPref);
+      else if (k === 'highContrast') app.OPT.highContrast = v === 'true';
       applyVisualPrefs();
       saveSettings();
       sfx('settingChange', app.OPT.uiSfx);
@@ -742,9 +764,18 @@ function bindGlobalEvents(): void {
       return;
     }
 
+    if (t.dataset.bgmToggle) {
+      BGM.toggle();
+      saveSettings();
+      sfx('settingChange', app.OPT.uiSfx);
+      openSettings();
+      return;
+    }
+
     if (t.dataset.mute) {
       AU.mute = !AU.mute;
       AU.apply();
+      BGM.sync();
       saveSettings();
       sfx('settingChange', app.OPT.uiSfx);
       openSettings();
@@ -766,6 +797,16 @@ function bindGlobalEvents(): void {
     if (a === 'setup') {
       sfx('modalOpen', app.OPT.uiSfx);
       openSetup();
+    } else if (a === 'toggle-music') {
+      const nowOn = BGM.toggle();
+      saveSettings();
+      sfx('settingChange', app.OPT.uiSfx);
+      toast(nowOn ? 'Cozy Background Music: ON' : 'Background Music muted');
+    } else if (a === 'daily-puzzle') {
+      sfx('modalOpen', app.OPT.uiSfx);
+      void openDailyPuzzle();
+    } else if (a === 'puzzle-menu') {
+      closeDailyPuzzle();
     } else if (a === 'online-lobby') {
       if (app.S && app.S.status === 'over') {
         returnToMainMenu();
@@ -909,12 +950,19 @@ function bindGlobalEvents(): void {
     if (!target) return;
     if (target.id === 'vm') {
       AU.set('m', Number(target.value) / 100);
+      BGM.sync();
       const lbl = $('pct-vm');
       if (lbl) lbl.textContent = `${target.value}%`;
       saveSettings();
     } else if (target.id === 'vs') {
       AU.set('s', Number(target.value) / 100);
       const lbl = $('pct-vs');
+      if (lbl) lbl.textContent = `${target.value}%`;
+      saveSettings();
+    } else if (target.id === 'vb') {
+      AU.set('bgmVol', Number(target.value) / 100);
+      BGM.sync();
+      const lbl = $('pct-vb');
       if (lbl) lbl.textContent = `${target.value}%`;
       saveSettings();
     } else if (target.id === 'lb-q') {
@@ -1004,6 +1052,10 @@ function bindGlobalEvents(): void {
         closeModal();
         return;
       }
+      if (isDailyPuzzleOpen()) {
+        closeDailyPuzzle();
+        return;
+      }
       if (app.S && !app.PENDING_PROMO) {
         let hadQ = false;
         for (const c of ['w', 'b'] as const) {
@@ -1029,6 +1081,33 @@ function bindGlobalEvents(): void {
   });
 }
 
+function updateMatchNetPill(): void {
+  const pill = $('match-net-pill');
+  if (!pill) return;
+  if (!app.MODE.online) {
+    pill.hidden = true;
+    return;
+  }
+  pill.hidden = false;
+  const st = getConnStatus();
+  const ms = getPingMs();
+  pill.classList.remove('is-ok', 'is-warn', 'is-bad');
+  if (st === 'connected') {
+    const isSlow = ms !== null && ms >= 220;
+    pill.classList.add(isSlow ? 'is-warn' : 'is-ok');
+    pill.innerHTML = `<i class="net-dot"></i>${ms !== null ? `${ms}ms` : 'Online'}`;
+    pill.title = ms !== null ? `Connected to Chesser server (${ms}ms latency)` : 'Connected to Chesser server';
+  } else if (st === 'reconnecting' || st === 'connecting') {
+    pill.classList.add('is-warn');
+    pill.innerHTML = `<i class="net-dot"></i>Reconnecting…`;
+    pill.title = 'Reconnecting to Chesser server...';
+  } else {
+    pill.classList.add('is-bad');
+    pill.innerHTML = `<i class="net-dot"></i>Offline`;
+    pill.title = 'Disconnected from Chesser server';
+  }
+}
+
 function updateConnChip(st: ConnStatus): void {
   const dot = $('conn-dot');
   const lbl = $('conn-label');
@@ -1048,6 +1127,7 @@ function updateConnChip(st: ConnStatus): void {
           ? 'CONNECTING...'
           : 'LOCAL / OFFLINE';
   }
+  updateMatchNetPill();
 }
 
 /* Boot */
@@ -1067,9 +1147,13 @@ setOnlineCallbacks({
     updateConnChip(st);
     refreshOnlineLobbyIfOpen();
   },
+  onPingUpdate() {
+    updateMatchNetPill();
+  },
   onAuthUpdate() {
     updateMenuProfilePill();
     updateConnChip('connected');
+    void initDailyPuzzleMenuBadge();
   },
   onQueued() {
     openOnlineLobby({ queued: true });
@@ -1079,6 +1163,7 @@ setOnlineCallbacks({
   },
   onState(msg) {
     applyOnlineState(msg);
+    updateMatchNetPill();
   },
   onReject(msg) {
     rollbackOptimisticMove(msg.clientMoveId);
@@ -1129,11 +1214,79 @@ if (heroEl) {
     .map((t, i) => `<span class="p ${i % 2 ? 'b' : 'w'}">${pc(t)}</span>`)
     .join('');
 }
+function updateMusicFab(): void {
+  const btn = $('music-fab');
+  if (!btn) return;
+  const active = BGM.isEnabled();
+  const playing = BGM.isPlaying();
+  btn.classList.toggle('is-on', active);
+  btn.classList.toggle('is-off', !active);
+  btn.setAttribute('aria-pressed', String(active));
+  btn.dataset.playing = playing ? '1' : '0';
+  btn.textContent = active ? '♪' : '♪';
+  btn.title = AU.mute
+    ? 'All Audio is Muted (open Settings -> Audio to unmute)'
+    : active
+      ? 'Cozy Background Music: ON (Click to mute)'
+      : 'Cozy Background Music: OFF (Click to turn on)';
+}
+
 updateMenuProfilePill();
 updateMissionBadge();
+BGM.subscribe(updateMusicFab);
+BGM.bootstrap();
+updateMusicFab();
+void initDailyPuzzleMenuBadge();
 void syncServerDay();
 bindBoardControls();
 bindGlobalEvents();
+
+// Android APK native bridge: handles hardware Back button & Chrome Custom Tab Google Sign-In callback
+type ChesserNativeWindow = Window & {
+  __chesserAndroidBack?: () => boolean;
+  __chesserApplyAuthHash?: (hash: string) => void;
+};
+const nativeWin = window as ChesserNativeWindow;
+nativeWin.__chesserAndroidBack = (): boolean => {
+  const mEl = $('m');
+  if (mEl && !mEl.hidden && !app.PENDING_PROMO) {
+    closeReplay();
+    saveOpponentNameIfPresent();
+    saveSettings();
+    closeModal();
+    if (app.S) render();
+    return true;
+  }
+  if (isDailyPuzzleOpen()) {
+    closeDailyPuzzle();
+    return true;
+  }
+  const gameEl = $('game');
+  if (gameEl && !gameEl.hidden) {
+    if (app.S && app.S.status === 'play' && app.S.hist.length > 0) {
+      sfx('modalOpen', app.OPT.uiSfx);
+      modal(`<h2>Return to Main Menu?</h2><p>Your current match is still in progress and will be ended.</p>
+        <div class="row" style="margin-top:14px"><button type="button" class="danger" data-a="menu">Leave Match</button><button type="button" class="ghost-btn" data-a="close">Stay</button></div>`);
+    } else {
+      returnToMainMenu();
+      sfx('ui', app.OPT.uiSfx);
+    }
+    return true;
+  }
+  return false;
+};
+nativeWin.__chesserApplyAuthHash = (rawHash: string): void => {
+  const cleaned = String(rawHash || '').replace(/^#/, '');
+  const p = new URLSearchParams(cleaned);
+  const tok = p.get('auth_token');
+  const err = p.get('auth_error');
+  if (tok) {
+    applyNativeAuthToken(tok);
+    toast('Signed in with Google!');
+  } else if (err) {
+    toast(`Google Sign-In failed (${err}).`);
+  }
+};
 
 // Auto-connect to multiplayer server silently in the background (and handle ?room=CODE invite links)
 void connectOnline().then((ok) => {

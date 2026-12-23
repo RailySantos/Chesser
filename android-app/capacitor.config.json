@@ -1,0 +1,17 @@
+{
+  "appId": "com.colam.chesser",
+  "appName": "Chesser",
+  "webDir": "www",
+  "server": {
+    "url": "https://chesser-73ib.onrender.com",
+    "cleartext": false,
+    "errorPath": "offline.html",
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#3A2416",
+    "allowMixedContent": false,
+    "appendUserAgent": "ChesserAndroidApp/1.0",
+    "webContentsDebuggingEnabled": false
+  }
+}

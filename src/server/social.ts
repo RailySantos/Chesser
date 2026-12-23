@@ -143,7 +143,8 @@ export async function handleSocialAndAuthRoutes(
       }
     }
 
-    const state = createOAuthStateToken(upgradeGuestId);
+    const appReturn = u.searchParams.get('platform') === 'android' ? 'android' : undefined;
+    const state = createOAuthStateToken(upgradeGuestId, appReturn);
     const url = buildGoogleAuthUrl(state);
     redirect(res, url);
     return true;
@@ -152,17 +153,33 @@ export async function handleSocialAndAuthRoutes(
   /* ---------------- 3. GET /api/auth/google/callback ---------------- */
   if (path === '/api/auth/google/callback' && method === 'GET') {
     const base = frontendRedirectBase();
+    const finishOAuth = (
+      hashPart: string,
+      isAndroidApp: boolean
+    ): void => {
+      if (!isAndroidApp) {
+        redirect(res, `${base}/#${hashPart}`);
+        return;
+      }
+      const deepLink = `chesser://auth#${hashPart}`;
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(
+        `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Returning to CHESSER…</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#3A2416;color:#FAF7F1;font:16px/1.5 system-ui,sans-serif;padding:20px;text-align:center}.card{max-width:380px;background:#FAF7F1;color:#24160E;border:3px solid #8A5D3B;border-radius:14px;padding:24px;box-shadow:0 12px 30px #0008}a{display:inline-block;margin-top:14px;padding:11px 20px;background:#4E734B;color:#FAF7F1;border-radius:10px;text-decoration:none;font-weight:700}</style></head><body><div class="card"><h2 style="margin:0 0 8px">Signed in to CHESSER</h2><p style="margin:0;color:#6E5A4B">Returning you to the Chesser Android app…</p><a href="${deepLink}">Open CHESSER App</a></div><script>window.location.replace(${JSON.stringify(deepLink)});</script></body></html>`
+      );
+    };
+
     const errParam = u.searchParams.get('error');
+    const state = u.searchParams.get('state') || '';
+    const stored = verifyOAuthStateToken(state);
+    const isAndroid = stored?.appReturn === 'android';
     if (errParam) {
-      redirect(res, `${base}/#auth_error=${encodeURIComponent(errParam)}`);
+      finishOAuth(`auth_error=${encodeURIComponent(errParam)}`, isAndroid);
       return true;
     }
 
-    const state = u.searchParams.get('state') || '';
     const code = u.searchParams.get('code') || '';
-    const stored = verifyOAuthStateToken(state);
     if (!stored || !code) {
-      redirect(res, `${base}/#auth_error=invalid_state`);
+      finishOAuth('auth_error=invalid_state', false);
       return true;
     }
 
@@ -177,7 +194,7 @@ export async function handleSocialAndAuthRoutes(
         } else if (upg.reason === 'already_linked_to_other') {
           const existing = await db.getPlayer(upg.existingPlayerId);
           if (!existing) {
-            redirect(res, `${base}/#auth_error=account_conflict`);
+            finishOAuth('auth_error=account_conflict', isAndroid);
             return true;
           }
           player = existing;
@@ -189,10 +206,10 @@ export async function handleSocialAndAuthRoutes(
       }
 
       const session = await issuePersistentSession(db, player.id);
-      redirect(res, `${base}/#auth_token=${encodeURIComponent(session.token)}`);
+      finishOAuth(`auth_token=${encodeURIComponent(session.token)}`, isAndroid);
     } catch (err) {
       console.error('Google OAuth callback error:', err);
-      redirect(res, `${base}/#auth_error=oauth_failed`);
+      finishOAuth('auth_error=oauth_failed', isAndroid);
     }
     return true;
   }

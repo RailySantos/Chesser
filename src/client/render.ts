@@ -8,6 +8,7 @@ import { sfx } from './audio';
 import { avSvg, getAvatarDef, pc } from './data';
 import { projectQueue } from './premove';
 import { app, $, canInteractSide, cardElFor, escHtml } from './state';
+import { clearBoardTrails, spawnBoardTrail } from './trails';
 import type { MaterialBalance } from './types';
 
 /* ============================================================================
@@ -87,6 +88,7 @@ export function getRecDomEntry(sq: number): RecDomEntry | undefined {
 let comboHideTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function resetRenderCaches(): void {
+  clearBoardTrails('board-trail-overlay');
   for (const id of pendingFxTimers) clearTimeout(id);
   pendingFxTimers.clear();
   if (comboHideTimer !== null) {
@@ -262,6 +264,34 @@ export function fxMove(
   if (h.castle) {
     const rk: [number, number] = h.castle === 'K' ? [to + 1, to - 1] : [to - 2, to + 1];
     app.AN[rk[1]] = { t: now, a: rk[0], h: {} };
+  }
+
+  // Phase 2: Subtle GPU Fast-Move Trail Glow (distinct Own vs Opponent color)
+  const viewerSide: Color | null = app.MODE.online
+    ? app.MODE.myColor || null
+    : app.MODE.ai
+      ? app.MODE.ai === 'w'
+        ? 'b'
+        : 'w'
+      : null;
+  const isOpponentTrail = viewerSide ? c !== viewerSide : c === 'b';
+  spawnBoardTrail('board-trail-overlay', {
+    from,
+    to,
+    flip: app.FLIP,
+    isOpponent: isOpponentTrail,
+    isCapture: !!h.cap,
+    isKnight: h.t === 'N',
+  });
+  if (h.castle) {
+    const rk: [number, number] = h.castle === 'K' ? [to + 1, to - 1] : [to - 2, to + 1];
+    spawnBoardTrail('board-trail-overlay', {
+      from: rk[0],
+      to: rk[1],
+      flip: app.FLIP,
+      isOpponent: isOpponentTrail,
+      isSubtle: true,
+    });
   }
 
   const animOn = app.OPT.anim !== 'off';
@@ -496,6 +526,10 @@ export function renderPlayerCard(
   const ratingBadge = cardRating
     ? `${renderRankPillHtml(cardRating, true)} <span>★ ${cardRating}</span>`
     : '';
+  const oppStatusPill =
+    app.MODE.online && !isHumanMain
+      ? `<span class="opp-net-pill ${app.MODE.oppOnline === false ? 'is-off' : 'is-on'}"><i class="opp-net-dot"></i>${app.MODE.oppOnline === false ? 'Reconnecting' : 'Online'}</span>`
+      : '';
   const comboBadge = activeCombo
     ? `<span class="combo-pill tier-${activeCombo.tier}" style="--cb-c:${activeCombo.color}">${activeCombo.count}× ${escHtml(activeCombo.label)}</span>`
     : '';
@@ -520,6 +554,7 @@ export function renderPlayerCard(
         <div class="card-name">${escHtml(app.P[c])}</div>
         <div class="card-sub">
           <span>${c === 'w' ? 'Ivory Order' : 'Iron Legion'} · ${escHtml(charTitle)}</span>
+          ${oppStatusPill}
           ${ratingBadge}
           ${adv > 0 ? `<span class="mat-adv">+${adv}</span>` : ''}
           ${comboBadge}
@@ -686,6 +721,11 @@ export function render(): void {
 
   const ANL = app.OPT.threatInd !== 'off' ? analyzeBoard(S) : null;
   const mySide: Color | null = app.MODE.ai ? (app.MODE.ai === 'w' ? 'b' : 'w') : null;
+  const viewerSide: Color | null = app.MODE.online
+    ? app.MODE.myColor || null
+    : mySide;
+  const lastMover: Color | null = S.hist.length ? S.hist[S.hist.length - 1].c : null;
+  const isOppLast = lastMover !== null && (viewerSide ? lastMover !== viewerSide : lastMover === 'b');
 
   const bd = $('board');
   if (bd) {
@@ -703,7 +743,10 @@ export function render(): void {
       if (isSel) k += ' sel';
       if (T[i]) k += T[i] === 2 ? ' cp legal-target' : ' mv legal-target';
       if (p && p[1] === 'K' && S.check[p[0] as Color]) k += ' chk';
-      if (S.last.includes(i)) k += ' last';
+      if (app.OPT.lastMoveHl && S.last.includes(i)) {
+        k += isOppLast ? ' last last-opp' : ' last last-own';
+        k += i === S.last[0] ? ' last-from' : ' last-to';
+      }
       const recLeft = (S.rec[i] || 0) - now;
       if (recLeft > 0) k += ' rec';
       if (S.why === 'mate' && p && p[1] === 'K' && S.check[p[0] as Color]) k += ' mate';

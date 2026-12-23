@@ -19,6 +19,7 @@ import { AVATARS, avSvg, getAchievements, getAvatarDef, pc } from './data';
 import { MODE_CARD_ART, pxIcon } from './icons';
 import { getAuthHeaders, getAuthQuery, type OverMsg } from './net';
 import { onlinePrefs } from './online-ui';
+import { getDailyPuzzleSummary } from './puzzle';
 import { app, $, escHtml, fmtTime, toast } from './state';
 import { renderTutorialHtml, setTutorialStep } from './tutorial';
 import type { AvatarCategory } from './types';
@@ -366,6 +367,24 @@ export function openProfile(preserveTab = false): void {
   const unlockedTitles = app.PROF.missions?.unlockedTitles || [];
   const equippedTitle = app.PROF.missions?.equippedTitle || null;
   const shownTitle = equippedTitle || curAv.title;
+  const dp = getDailyPuzzleSummary();
+  const fmtPzSec = (ms: number | null): string =>
+    ms !== null ? `${(ms / 1000).toFixed(1)}s` : '—';
+  const dpCardHtml = `
+    <div class="dp-stat-card">
+      <div class="dp-stat-head">
+        <b>Daily Speed Puzzle Stats</b>
+        <button type="button" class="sm ${dp.solvedToday ? 'ghost-btn' : 'pri'}" data-a="daily-puzzle" style="padding:4px 10px;min-height:auto;font-size:.75rem">${dp.solvedToday ? `✔ Solved Today (${fmtPzSec(dp.todayTimeMs)})` : 'Play Today’s Puzzle'}</button>
+      </div>
+      <div class="kpi-grid dp-kpi-grid">
+        <div class="kpi"><small>Puzzles Solved</small><b>${dp.solvedCount}</b></div>
+        <div class="kpi"><small>Daily Streak</small><b>🔥 ${dp.currentStreak}d</b></div>
+        <div class="kpi"><small>Best Streak</small><b>${dp.bestStreak}d</b></div>
+        <div class="kpi"><small>Personal Best</small><b>${fmtPzSec(dp.bestTimeMs)}</b></div>
+        <div class="kpi"><small>Avg Time</small><b>${fmtPzSec(dp.avgTimeMs)}</b></div>
+        <div class="kpi"><small>Accuracy</small><b>${dp.accuracy}%</b></div>
+      </div>
+    </div>`;
   const titleSection = `<h3>Profile Title</h3>
     <div class="title-chips">
       <button type="button" class="sm ${!equippedTitle ? 'on' : 'ghost-btn'}" data-title="">Character Default (${escHtml(curAv.title)})</button>
@@ -414,6 +433,7 @@ export function openProfile(preserveTab = false): void {
       <div class="kpi"><small>Fastest Win</small><b>${fastest}</b></div>
     </div>
     <p class="prof-note">Avg match: ${avgSec} · Best win streak: ${app.PROF.bestStreak || 0}</p>
+    ${dpCardHtml}
     <div class="row" style="margin-top:14px">
       <button type="button" class="pri" data-a="save-prof">Save &amp; Close</button>
       <button type="button" class="ghost-btn" data-a="close">Close</button>
@@ -427,6 +447,23 @@ export function openStats(): void {
   const wr = app.PROF.games ? Math.round((app.PROF.wins / app.PROF.games) * 100) : 0;
   const avgSec = app.PROF.games ? fmtTime(app.PROF.durMs / app.PROF.games) : '00:00';
   const achs = getAchievements(app.PROF, fmtTime);
+  const dp = getDailyPuzzleSummary();
+  const fmtPzSec = (ms: number | null): string =>
+    ms !== null ? `${(ms / 1000).toFixed(1)}s` : '—';
+  const dpHistHtml = dp.recent.length
+    ? dp.recent
+        .map(
+          (r) => `<div class="recent-row recent-rich">
+            <span class="badge-w">SOLVED</span>
+            <div class="rec-info">
+              <div><b>${escHtml(r.title)}</b> <small class="rec-mode">${escHtml(r.theme)} · ${escHtml(r.utcDay)}</small></div>
+              <small class="rec-sub">Time: ${fmtPzSec(r.timeMs)} · Score: ${r.score} pts${r.usedHint ? ' · Used Hint' : ' · No Hint'}</small>
+            </div>
+            <button type="button" class="ghost-btn sm" data-a="daily-puzzle">Open Daily</button>
+          </div>`
+        )
+        .join('')
+    : '<p style="color:var(--mu);font-size:.84rem;margin:4px 0">No Daily Speed Puzzles completed yet. Try today’s 10-second challenge!</p>';
   const recHtml = (app.PROF.recent || []).length
     ? app.PROF.recent
         .map((r, idx) => {
@@ -465,6 +502,8 @@ export function openStats(): void {
       <div class="kpi"><small>Best Streak</small><b>${app.PROF.bestStreak || 0}</b></div>
       <div class="kpi"><small>Avg Match</small><b>${avgSec}</b></div>
     </div>
+    <h3>Daily Speed Puzzle History (${dp.solvedCount} Solved · 🔥 ${dp.currentStreak}d Streak · Best ${fmtPzSec(dp.bestTimeMs)})</h3>
+    <div class="recent-list">${dpHistHtml}</div>
     <h3>Online Matches (Cloud History)</h3>
     <div class="recent-list" id="cloud-matches"><small style="color:var(--mu)">Checking online match history...</small></div>
     <h3>Local Matches (Click Replay to Review Board)</h3>
@@ -658,7 +697,18 @@ export function openSettings(testRes?: string, initialTab?: SettingsTab): void {
   ): string =>
     `<button type="button" class="sm ${String(app.OPT[k]) === String(v) ? 'on' : 'ghost-btn'}" data-opt="${k}:${v}">${label}</button>`;
 
-  const toggle = (k: 'legalInd' | 'autoQueen' | 'cursor' | 'uiSfx', on: boolean): string =>
+  const toggle = (
+    k:
+      | 'legalInd'
+      | 'autoQueen'
+      | 'cursor'
+      | 'uiSfx'
+      | 'moveTrail'
+      | 'lastMoveHl'
+      | 'coords'
+      | 'highContrast',
+    on: boolean
+  ): string =>
     `<button type="button" class="px-toggle ${on ? 'is-on' : 'is-off'}" data-opt="${k}:${!on}" role="switch" aria-checked="${on}">${on ? 'ON' : 'OFF'}</button>`;
 
   const soundPreviews: ReadonlyArray<readonly [string, string]> = [
@@ -800,6 +850,22 @@ export function openSettings(testRes?: string, initialTab?: SettingsTab): void {
             )
             .join('')}
         </div>
+      </div>
+      <div class="set-row" style="margin-top:4px">
+        <div class="set-info">
+          <b>Board Coordinates (a–h, 1–8)</b>
+          <small>Show rank and file letters along the wooden board edges.</small>
+        </div>
+        ${toggle('coords', app.OPT.coords !== false)}
+      </div>
+      <div class="set-row">
+        <div class="set-info">
+          <b>Default Board Orientation</b>
+          <small>Auto places your pieces at the bottom; White keeps White at bottom.</small>
+        </div>
+        <div class="row" style="margin:0">
+          ${ob('orientation', 'auto', 'Auto (My Side)')}${ob('orientation', 'white', 'White Bottom')}
+        </div>
       </div>`;
   } else if (currentSettingsTab === 'visuals') {
     paneHtml = `
@@ -814,6 +880,27 @@ export function openSettings(testRes?: string, initialTab?: SettingsTab): void {
       </div>
       <div class="set-row">
         <div class="set-info">
+          <b>Fast-Move Trail Glow</b>
+          <small>Soft fading ribbon behind moving pieces (gold for yours, coral for opponent).</small>
+        </div>
+        ${toggle('moveTrail', app.OPT.moveTrail)}
+      </div>
+      <div class="set-row">
+        <div class="set-info">
+          <b>Latest Move Highlights</b>
+          <small>Highlight origin &amp; landing squares differently for your vs. opponent moves.</small>
+        </div>
+        ${toggle('lastMoveHl', app.OPT.lastMoveHl)}
+      </div>
+      <div class="set-row">
+        <div class="set-info">
+          <b>High-Contrast Highlights</b>
+          <small>Bolder borders on check, captures, legal targets, and hanging pieces.</small>
+        </div>
+        ${toggle('highContrast', !!app.OPT.highContrast)}
+      </div>
+      <div class="set-row">
+        <div class="set-info">
           <b>Custom Wooden Cursor</b>
           <small>Use handcrafted ivory &amp; wood pointers on desktop mice.</small>
         </div>
@@ -824,9 +911,16 @@ export function openSettings(testRes?: string, initialTab?: SettingsTab): void {
       <div class="set-row">
         <div class="set-info">
           <b>Mute All Audio</b>
-          <small>Silence all board and menu sounds instantly.</small>
+          <small>Silence all background music, board effects, and menu sounds instantly.</small>
         </div>
         <button type="button" class="px-toggle ${AU.mute ? 'is-on' : 'is-off'}" data-mute="1" role="switch" aria-checked="${AU.mute}">${AU.mute ? 'MUTED' : 'ACTIVE'}</button>
+      </div>
+      <div class="set-row">
+        <div class="set-info">
+          <b>Cozy Background Music</b>
+          <small>Gentle wooden-parlour acoustic waltz (independent of board sound effects).</small>
+        </div>
+        <button type="button" class="px-toggle ${AU.bgmOn ? 'is-on' : 'is-off'}" data-bgm-toggle="1" role="switch" aria-checked="${AU.bgmOn}">${AU.bgmOn ? 'ON' : 'OFF'}</button>
       </div>
       <div class="set-row">
         <div class="set-info">
@@ -837,15 +931,20 @@ export function openSettings(testRes?: string, initialTab?: SettingsTab): void {
       </div>
       <div>
         <div class="slider-head">
-          <span>Master Volume</span>
-          <span class="slider-pct" id="pct-vm">${Math.round(AU.m * 100)}%</span>
+          <span>Background Music Volume</span>
+          <span class="slider-pct" id="pct-vb">${Math.round(AU.bgmVol * 100)}%</span>
         </div>
-        <input type="range" id="vm" min="0" max="100" value="${Math.round(AU.m * 100)}">
+        <input type="range" id="vb" min="0" max="100" value="${Math.round(AU.bgmVol * 100)}">
         <div class="slider-head">
           <span>Board Effects Volume</span>
           <span class="slider-pct" id="pct-vs">${Math.round(AU.s * 100)}%</span>
         </div>
         <input type="range" id="vs" min="0" max="100" value="${Math.round(AU.s * 100)}">
+        <div class="slider-head">
+          <span>Master Volume</span>
+          <span class="slider-pct" id="pct-vm">${Math.round(AU.m * 100)}%</span>
+        </div>
+        <input type="range" id="vm" min="0" max="100" value="${Math.round(AU.m * 100)}">
       </div>
       <div>
         <h3 style="margin-top:4px">Preview Board Sounds</h3>
@@ -909,16 +1008,20 @@ export function showMatchSummary(dur: number): void {
   const sub = !w
     ? escHtml(formatEndReason(S.why))
     : `Winner: <b>${escHtml(app.P[w])}</b> (${w === 'w' ? 'White' : 'Black'}) · Loser: ${escHtml(app.P[l])}<br><small style="color:var(--mu)">${escHtml(formatEndReason(S.why))}</small>`;
+  const mySide: Color = app.MODE.ai ? (app.MODE.ai === 'w' ? 'b' : 'w') : 'w';
+  const toneCls = !w ? 'win-draw' : w === mySide ? 'win-victory' : 'win-defeat';
+  const paceMpm = dur > 0 ? Math.round((S.hist.length / Math.max(1, dur / 1000)) * 60) : 0;
+  const dp = getDailyPuzzleSummary();
 
-  modal(`<p class="win">${title}</p>
+  modal(`<div class="win-banner ${toneCls}"><p class="win">${title}</p></div>
     <p style="text-align:center">${sub}</p>
     <div class="kpi-grid">
       <div class="kpi"><small>Duration</small><b>${fmtTime(dur)}</b></div>
       <div class="kpi"><small>Total Moves</small><b>${S.hist.length}</b></div>
+      <div class="kpi"><small>Match Pace</small><b>${paceMpm} / min</b></div>
       <div class="kpi"><small>Captures (W/B)</small><b>${S.cap.w.length} / ${S.cap.b.length}</b></div>
       <div class="kpi"><small>Pieces Left</small><b>${wLeft} / ${bLeft}</b></div>
       <div class="kpi"><small>Material (W/B)</small><b>${mat.w} / ${mat.b}</b></div>
-      <div class="kpi"><small>Checks (W/B)</small><b>${S.checks.w} / ${S.checks.b}</b></div>
     </div>
     ${
       Math.max(app.COMBO.w.best, app.COMBO.b.best) >= 2
@@ -929,8 +1032,8 @@ export function showMatchSummary(dur: number): void {
     <div class="row" style="justify-content:center;margin-top:14px">
       <button type="button" class="pri" data-a="play">Rematch</button>
       <button type="button" class="ghost-btn" data-replay-idx="0">▶ Replay Match</button>
+      ${!dp.solvedToday ? '<button type="button" class="ghost-btn" data-a="daily-puzzle">Daily Puzzle</button>' : ''}
       <button type="button" class="ghost-btn" data-a="share-result">Share Result</button>
-      <button type="button" class="ghost-btn" data-a="stats">Match History</button>
       <button type="button" class="ghost-btn" data-a="menu">Main Menu</button>
     </div>`);
 }
@@ -948,8 +1051,14 @@ export function showOnlineMatchSummary(msg: OverMsg): void {
       : 'Casual (Unrated)';
   const deltaColor = !msg.rated ? 'var(--mu)' : myR.delta >= 0 ? 'var(--pine-dk)' : 'var(--bad)';
   const title = !w ? 'DRAW' : w === mySide ? 'VICTORY!' : 'DEFEAT';
+  const toneCls = !w ? 'win-draw' : w === mySide ? 'win-victory' : 'win-defeat';
+  const paceMpm =
+    msg.stats.durMs > 0
+      ? Math.round((msg.stats.moves / Math.max(1, msg.stats.durMs / 1000)) * 60)
+      : 0;
+  const dp = getDailyPuzzleSummary();
 
-  modal(`<p class="win">${title}</p>
+  modal(`<div class="win-banner ${toneCls}"><p class="win">${title}</p></div>
     <p style="text-align:center">
       <b>${escHtml(app.P[mySide])}</b> vs <b>${escHtml(app.P[oppSide])}</b><br>
       <small style="color:var(--mu)">${escHtml(formatEndReason(msg.why))}</small>
@@ -963,11 +1072,13 @@ export function showOnlineMatchSummary(msg: OverMsg): void {
     <div class="kpi-grid">
       <div class="kpi"><small>Duration</small><b>${fmtTime(msg.stats.durMs)}</b></div>
       <div class="kpi"><small>Total Moves</small><b>${msg.stats.moves}</b></div>
+      <div class="kpi"><small>Match Pace</small><b>${paceMpm} / min</b></div>
       <div class="kpi"><small>Captures (W/B)</small><b>${msg.stats.captures.w} / ${msg.stats.captures.b}</b></div>
     </div>
     <div class="row" style="justify-content:center;margin-top:14px">
       <button type="button" class="pri" data-a="online-rematch">${app.MODE.rematchOffered ? 'Accept Rematch!' : 'Request Rematch'}</button>
       ${msg.matchId ? `<button type="button" class="ghost-btn" data-replay-server-id="${escHtml(msg.matchId)}">▶ Replay Match</button>` : ''}
+      ${!dp.solvedToday ? '<button type="button" class="ghost-btn" data-a="daily-puzzle">Daily Puzzle</button>' : ''}
       <button type="button" class="ghost-btn" data-a="online-lobby">Find New Match</button>
       <button type="button" class="ghost-btn" data-a="menu">Main Menu</button>
     </div>`);

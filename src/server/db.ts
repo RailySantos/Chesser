@@ -2,6 +2,10 @@
 // and an atomic local JSON fallback when DATABASE_URL is unset (local dev / tests).
 import fs from 'node:fs';
 import { Pool, type PoolClient } from 'pg';
+import type {
+  DailyPuzzleRunRecord,
+  DailyPuzzleStatsRecord,
+} from '../shared/puzzles';
 import type { AvatarId, Color, GameEndReason, RecentMatch } from '../shared/types';
 import { AVATAR_IDS } from '../shared/types';
 import * as G from './glicko';
@@ -131,6 +135,12 @@ export interface Db {
   saveReport(r: ReportRecord): Promise<void>;
   getPairTimestamps(aId: string, bId: string): Promise<number[]>;
   savePairTimestamps(aId: string, bId: string, timestamps: number[]): Promise<void>;
+  // Daily Speed Puzzle Runs & Persistent Player Stats
+  getDailyPuzzleRun(utcDay: string, playerId: string): Promise<DailyPuzzleRunRecord | null>;
+  saveDailyPuzzleRun(run: DailyPuzzleRunRecord): Promise<void>;
+  listDailyPuzzleRuns(utcDay: string, limit?: number): Promise<DailyPuzzleRunRecord[]>;
+  getDailyPuzzleStats(playerId: string): Promise<DailyPuzzleStatsRecord>;
+  saveDailyPuzzleStats(stats: DailyPuzzleStatsRecord): Promise<void>;
 }
 
 export interface DbTx extends Omit<Db, 'kind' | 'close' | 'withTransaction'> {}
@@ -194,6 +204,8 @@ interface JsonSnapshot {
   matches: Record<string, SavedMatchRecord>;
   reports: Record<string, ReportRecord>;
   pairLimits: Record<string, number[]>;
+  dailyPuzzleRuns: Record<string, DailyPuzzleRunRecord>;
+  dailyPuzzleStats: Record<string, DailyPuzzleStatsRecord>;
 }
 
 const emptySnapshot = (): JsonSnapshot => ({
@@ -207,7 +219,24 @@ const emptySnapshot = (): JsonSnapshot => ({
   matches: {},
   reports: {},
   pairLimits: {},
+  dailyPuzzleRuns: {},
+  dailyPuzzleStats: {},
 });
+
+export function defaultDailyPuzzleStats(playerId: string): DailyPuzzleStatsRecord {
+  return {
+    playerId,
+    solvedCount: 0,
+    currentStreak: 0,
+    bestStreak: 0,
+    lastSolvedDay: null,
+    bestTimeMs: null,
+    totalTimeMs: 0,
+    totalMistakes: 0,
+    totalMoves: 0,
+    history: [],
+  };
+}
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
@@ -309,6 +338,35 @@ CREATE TABLE IF NOT EXISTS reports (
 CREATE TABLE IF NOT EXISTS pair_limits (
   pair_key text PRIMARY KEY,
   timestamps jsonb NOT NULL DEFAULT '[]'::jsonb
+);
+
+CREATE TABLE IF NOT EXISTS daily_puzzle_runs (
+  utc_day text NOT NULL,
+  player_id text NOT NULL,
+  puzzle_id text NOT NULL,
+  solved boolean NOT NULL DEFAULT false,
+  time_ms integer NOT NULL DEFAULT 0,
+  mistakes integer NOT NULL DEFAULT 0,
+  used_hint boolean NOT NULL DEFAULT false,
+  score integer NOT NULL DEFAULT 0,
+  attempts integer NOT NULL DEFAULT 1,
+  completed_at bigint NOT NULL,
+  PRIMARY KEY (utc_day, player_id)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_puzzle_runs_day
+  ON daily_puzzle_runs(utc_day, solved, time_ms ASC, score DESC);
+
+CREATE TABLE IF NOT EXISTS daily_puzzle_stats (
+  player_id text PRIMARY KEY,
+  solved_count integer NOT NULL DEFAULT 0,
+  current_streak integer NOT NULL DEFAULT 0,
+  best_streak integer NOT NULL DEFAULT 0,
+  last_solved_day text,
+  best_time_ms integer,
+  total_time_ms bigint NOT NULL DEFAULT 0,
+  total_mistakes integer NOT NULL DEFAULT 0,
+  total_moves integer NOT NULL DEFAULT 0,
+  history jsonb NOT NULL DEFAULT '[]'::jsonb
 );
 `;
 
@@ -705,6 +763,143 @@ function createPgTx(q: Pool | PoolClient): DbTx {
         [pairKey(aId, bId), JSON.stringify(timestamps)]
       );
     },
+    async getDailyPuzzleRun(utcDay, playerId) {
+      const res = await q.query<{
+        utc_day: string;
+        player_id: string;
+        puzzle_id: string;
+        solved: boolean;
+        time_ms: number;
+        mistakes: number;
+        used_hint: boolean;
+        score: number;
+        attempts: number;
+        completed_at: string | number;
+      }>('SELECT * FROM daily_puzzle_runs WHERE utc_day=$1 AND player_id=$2', [utcDay, playerId]);
+      const r = res.rows[0];
+      if (!r) return null;
+      return {
+        utcDay: r.utc_day,
+        playerId: r.player_id,
+        puzzleId: r.puzzle_id,
+        solved: Boolean(r.solved),
+        timeMs: Number(r.time_ms),
+        mistakes: Number(r.mistakes),
+        usedHint: Boolean(r.used_hint),
+        score: Number(r.score),
+        attempts: Number(r.attempts),
+        completedAt: Number(r.completed_at),
+      };
+    },
+    async saveDailyPuzzleRun(run) {
+      await q.query(
+        `INSERT INTO daily_puzzle_runs(
+          utc_day,player_id,puzzle_id,solved,time_ms,mistakes,used_hint,score,attempts,completed_at
+        ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+        ON CONFLICT(utc_day,player_id) DO UPDATE SET
+          puzzle_id=EXCLUDED.puzzle_id, solved=EXCLUDED.solved, time_ms=EXCLUDED.time_ms,
+          mistakes=EXCLUDED.mistakes, used_hint=EXCLUDED.used_hint, score=EXCLUDED.score,
+          attempts=EXCLUDED.attempts, completed_at=EXCLUDED.completed_at`,
+        [
+          run.utcDay,
+          run.playerId,
+          run.puzzleId,
+          run.solved,
+          run.timeMs,
+          run.mistakes,
+          run.usedHint,
+          run.score,
+          run.attempts,
+          run.completedAt,
+        ]
+      );
+    },
+    async listDailyPuzzleRuns(utcDay, limit = 25) {
+      const res = await q.query<{
+        utc_day: string;
+        player_id: string;
+        puzzle_id: string;
+        solved: boolean;
+        time_ms: number;
+        mistakes: number;
+        used_hint: boolean;
+        score: number;
+        attempts: number;
+        completed_at: string | number;
+      }>(
+        `SELECT * FROM daily_puzzle_runs
+         WHERE utc_day=$1 AND solved=true
+         ORDER BY time_ms ASC, score DESC, completed_at ASC
+         LIMIT $2`,
+        [utcDay, Math.max(1, Math.min(100, limit))]
+      );
+      return res.rows.map((r) => ({
+        utcDay: r.utc_day,
+        playerId: r.player_id,
+        puzzleId: r.puzzle_id,
+        solved: Boolean(r.solved),
+        timeMs: Number(r.time_ms),
+        mistakes: Number(r.mistakes),
+        usedHint: Boolean(r.used_hint),
+        score: Number(r.score),
+        attempts: Number(r.attempts),
+        completedAt: Number(r.completed_at),
+      }));
+    },
+    async getDailyPuzzleStats(playerId) {
+      const res = await q.query<{
+        player_id: string;
+        solved_count: number;
+        current_streak: number;
+        best_streak: number;
+        last_solved_day: string | null;
+        best_time_ms: number | null;
+        total_time_ms: string | number;
+        total_mistakes: number;
+        total_moves: number;
+        history: DailyPuzzleStatsRecord['history'];
+      }>('SELECT * FROM daily_puzzle_stats WHERE player_id=$1', [playerId]);
+      const r = res.rows[0];
+      if (!r) return defaultDailyPuzzleStats(playerId);
+      return {
+        playerId: r.player_id,
+        solvedCount: Number(r.solved_count),
+        currentStreak: Number(r.current_streak),
+        bestStreak: Number(r.best_streak),
+        lastSolvedDay: r.last_solved_day,
+        bestTimeMs: r.best_time_ms !== null ? Number(r.best_time_ms) : null,
+        totalTimeMs: Number(r.total_time_ms),
+        totalMistakes: Number(r.total_mistakes),
+        totalMoves: Number(r.total_moves),
+        history: Array.isArray(r.history) ? r.history : [],
+      };
+    },
+    async saveDailyPuzzleStats(st) {
+      await q.query(
+        `INSERT INTO daily_puzzle_stats(
+          player_id,solved_count,current_streak,best_streak,last_solved_day,
+          best_time_ms,total_time_ms,total_mistakes,total_moves,history
+        ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+        ON CONFLICT(player_id) DO UPDATE SET
+          solved_count=EXCLUDED.solved_count, current_streak=EXCLUDED.current_streak,
+          best_streak=EXCLUDED.best_streak, last_solved_day=EXCLUDED.last_solved_day,
+          best_time_ms=EXCLUDED.best_time_ms, total_time_ms=EXCLUDED.total_time_ms,
+          total_mistakes=EXCLUDED.total_mistakes, total_moves=EXCLUDED.total_moves,
+          history=EXCLUDED.history`,
+        [
+          st.playerId,
+          st.solvedCount,
+          st.currentStreak,
+          st.bestStreak,
+          st.lastSolvedDay,
+          st.bestTimeMs,
+          st.totalTimeMs,
+          st.totalMistakes,
+          st.totalMoves,
+          JSON.stringify((st.history || []).slice(0, 60)),
+        ]
+      );
+    },
   };
   return tx;
 }
@@ -889,6 +1084,36 @@ export async function openDb(): Promise<Db> {
     async savePairTimestamps(aId, bId, timestamps) {
       const pk = pairKey(aId, bId);
       data.pairLimits[pk] = clone(timestamps);
+      flush();
+    },
+    async getDailyPuzzleRun(utcDay, playerId) {
+      const key = `${utcDay}:${playerId}`;
+      return data.dailyPuzzleRuns[key] ? clone(data.dailyPuzzleRuns[key]) : null;
+    },
+    async saveDailyPuzzleRun(run) {
+      const key = `${run.utcDay}:${run.playerId}`;
+      data.dailyPuzzleRuns[key] = clone(run);
+      flush();
+    },
+    async listDailyPuzzleRuns(utcDay, limit = 25) {
+      return Object.values(data.dailyPuzzleRuns)
+        .filter((r) => r.utcDay === utcDay && r.solved)
+        .sort(
+          (a, b) =>
+            a.timeMs - b.timeMs || b.score - a.score || a.completedAt - b.completedAt
+        )
+        .slice(0, Math.max(1, Math.min(100, limit)))
+        .map((r) => clone(r));
+    },
+    async getDailyPuzzleStats(playerId) {
+      return data.dailyPuzzleStats[playerId]
+        ? clone(data.dailyPuzzleStats[playerId])
+        : defaultDailyPuzzleStats(playerId);
+    },
+    async saveDailyPuzzleStats(st) {
+      const copy = clone(st);
+      copy.history = (copy.history || []).slice(0, 60);
+      data.dailyPuzzleStats[st.playerId] = copy;
       flush();
     },
   };

@@ -258,6 +258,11 @@ export const DEFAULT_OPT: VisualOptions = {
   autoQueen: false,
   cursor: true,
   uiSfx: true,
+  moveTrail: true,
+  lastMoveHl: true,
+  coords: true,
+  orientation: 'auto',
+  highContrast: false,
 };
 
 export const DEFAULT_PROFILE: LocalProfile = {

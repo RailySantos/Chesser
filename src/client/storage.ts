@@ -14,6 +14,8 @@ interface StoredSettingsPayload {
   OPT?: Partial<Omit<VisualOptions, 'anim'>> & { anim?: VisualOptions['anim'] | boolean };
   m?: number;
   s?: number;
+  bgmVol?: number;
+  bgmOn?: boolean;
   mute?: boolean;
   SET?: Partial<SetupConfig>;
   player2Name?: string;
@@ -48,6 +50,8 @@ export function loadStorage(): void {
 
     if (typeof d.m === 'number') AU.m = d.m;
     if (typeof d.s === 'number') AU.s = d.s;
+    if (typeof d.bgmVol === 'number') AU.bgmVol = Math.max(0, Math.min(1, d.bgmVol));
+    if (typeof d.bgmOn === 'boolean') AU.bgmOn = d.bgmOn;
     if (typeof d.mute === 'boolean') AU.mute = d.mute;
     AU.apply();
 
@@ -99,6 +103,8 @@ export function saveSettings(): void {
       OPT: app.OPT,
       m: AU.m,
       s: AU.s,
+      bgmVol: AU.bgmVol,
+      bgmOn: AU.bgmOn,
       mute: AU.mute,
       SET: app.SET,
       player2Name: app.player2Name,

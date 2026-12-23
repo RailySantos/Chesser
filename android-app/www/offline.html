@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>CHESSER — Reconnecting</title>
+  <style>
+    *{box-sizing:border-box}
+    body{
+      margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+      background:radial-gradient(circle at 50% 25%,#634027,#3A2416 64%,#24160E);
+      color:#FAF7F1;font:600 16px/1.5 system-ui,-apple-system,sans-serif;padding:22px;
+    }
+    .card{
+      width:min(100%,390px);background:linear-gradient(180deg,#FAF7F1,#F0E8DA);color:#24160E;
+      border:3.5px solid #24160E;border-radius:18px;padding:26px 22px;text-align:center;
+      box-shadow:0 7px 0 #1B0F08,0 22px 46px #00000088,inset 0 2px 0 #FFFFFF;
+    }
+    .crest{
+      width:68px;height:68px;margin:0 auto 12px;border-radius:16px;
+      background:linear-gradient(180deg,#7B5132,#4E301C);border:2.5px solid #24160E;
+      display:flex;align-items:center;justify-content:center;box-shadow:0 4px 0 #24160E;
+    }
+    h1{margin:0 0 4px;font:700 1.65rem/1.1 Georgia,serif;color:#24160E}
+    .sub{margin:0 0 14px;font-size:.9rem;color:#6E5A4B}
+    .tip{
+      background:#EFE7D8;border:1.5px solid #C8B8A2;border-radius:11px;
+      padding:10px 12px;font-size:.82rem;color:#523D2E;margin:0 0 16px;text-align:left;
+    }
+    button{
+      width:100%;padding:13px 18px;border-radius:12px;border:2.5px solid #24160E;
+      background:linear-gradient(180deg,#5E875B,#496E47);color:#FAF7F1;
+      font:700 1rem/1.1 system-ui,sans-serif;cursor:pointer;
+      box-shadow:inset 0 2px 0 #FFFFFF40,0 4px 0 #2E472C;
+    }
+    button:active{transform:translateY(2px);box-shadow:0 1px 0 #2E472C}
+    .status{margin-top:11px;font-size:.8rem;color:#6E5A4B;min-height:1.2em}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="crest" aria-hidden="true">
+      <svg width="42" height="42" viewBox="0 0 100 100">
+        <path d="M22 86h56v9H22z" fill="#DFBA78" stroke="#24160E" stroke-width="5"/>
+        <path d="M28 86c2-18 10-28 14-36-10 2-18 4-22-4-2-7 10-18 16-24l2-13 13 9c18-5 34 10 31 32-1 14-4 24-4 36z" fill="#FAF7F1" stroke="#24160E" stroke-width="5" stroke-linejoin="round"/>
+      </svg>
+    </div>
+    <h1>Connecting to CHESSER</h1>
+    <p class="sub">Unable to reach the live Chesser server right now.</p>
+    <div class="tip">
+      • Check that Wi-Fi or mobile data is turned on.<br>
+      • If nobody played for 15 minutes, the free server takes ~25 seconds to wake up — tap Retry below!
+    </div>
+    <button type="button" id="retry-btn">Retry Connection</button>
+    <div class="status" id="st"></div>
+  </div>
+  <script>
+    const LIVE_URL = 'https://chesser-73ib.onrender.com/';
+    const btn = document.getElementById('retry-btn');
+    const st = document.getElementById('st');
+    function tryConnect() {
+      btn.disabled = true;
+      st.textContent = 'Checking live Chesser server…';
+      fetch(LIVE_URL + 'health', { cache: 'no-store' })
+        .then(function (r) {
+          if (r.ok) {
+            st.textContent = 'Connected! Opening board…';
+            window.location.replace(LIVE_URL);
+          } else {
+            throw new Error('status');
+          }
+        })
+        .catch(function () {
+          btn.disabled = false;
+          st.textContent = 'Still waking up or offline — tap Retry in a few seconds.';
+        });
+    }
+    btn.addEventListener('click', tryConnect);
+    window.addEventListener('online', tryConnect);
+  </script>
+</body>
+</html>
