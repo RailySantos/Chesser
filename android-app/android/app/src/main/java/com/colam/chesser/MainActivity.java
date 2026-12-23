@@ -7,6 +7,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -22,6 +23,7 @@ import org.json.JSONObject;
 public class MainActivity extends BridgeActivity {
     private static final String LIVE_HOST = "chesser-73ib.onrender.com";
     private String pendingAuthHash = null;
+    private StartupIntroView introView = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -30,7 +32,30 @@ public class MainActivity extends BridgeActivity {
         configureSystemBars();
         configureWebView();
         configureBackNavigation();
+        attachStartupIntro();
         handleAuthIntent(getIntent());
+    }
+
+    private void attachStartupIntro() {
+        ViewGroup root = findViewById(android.R.id.content);
+        if (root == null) return;
+        introView = new StartupIntroView(this, () -> {
+            if (introView != null) {
+                ViewGroup parent = (ViewGroup) introView.getParent();
+                if (parent != null) {
+                    parent.removeView(introView);
+                }
+                introView = null;
+            }
+        });
+        root.addView(
+            introView,
+            new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        );
+        introView.startIntro();
     }
 
     private void configureSystemBars() {
@@ -97,6 +122,9 @@ public class MainActivity extends BridgeActivity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                if (introView != null) {
+                    introView.notifyPageReady();
+                }
                 deliverPendingAuthHash();
             }
         });
@@ -187,6 +215,9 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onPause() {
+        if (introView != null) {
+            introView.onHostPause();
+        }
         WebView webView = bridge != null ? bridge.getWebView() : null;
         if (webView != null) {
             webView.onPause();
