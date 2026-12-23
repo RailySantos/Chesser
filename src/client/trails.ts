@@ -1,13 +1,13 @@
 import { app, $ } from './state';
 
 /**
- * Lightweight GPU-Accelerated Fast-Move Trail Glow
- * ------------------------------------------------
- * Draws a brief, soft fading ribbon along each chess piece's movement path
- * on a dedicated SVG overlay (separate from premoves, zero board rebuilds).
+ * 60 FPS GPU-Friendly Fast-Move Trail Glow (Zero feGaussianBlur!)
+ * ----------------------------------------------------------------
+ * Uses layered translucent SVG vector strokes instead of expensive Gaussian blur
+ * filters so rapid consecutive moves stay locked at 60 FPS on desktop & mobile WebViews.
  *
  * - Own moves: warm wooden brass-gold glow
- * - Opponent moves: distinct terracotta-amber glow for instant threat recognition
+ * - Opponent moves: distinct terracotta-coral glow for instant threat recognition
  * - Knight leaps: graceful curved Bezier ribbon
  * - Captures: subtle warm target halo flare
  * - Castling: twin King + Rook trails
@@ -15,7 +15,7 @@ import { app, $ } from './state';
  */
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const MAX_ACTIVE_TRAILS = 8;
+const MAX_ACTIVE_TRAILS = 6;
 
 export interface TrailOptions {
   from: number;
@@ -45,17 +45,6 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-function ensureOverlayDefs(svg: SVGSVGElement, overlayId: string): void {
-  if (svg.dataset.trailDefs === '1') return;
-  svg.dataset.trailDefs = '1';
-  const defs = document.createElementNS(SVG_NS, 'defs');
-  defs.innerHTML = `
-    <filter id="${overlayId}-blur" x="-25%" y="-25%" width="150%" height="150%">
-      <feGaussianBlur stdDeviation="5.5"/>
-    </filter>`;
-  svg.appendChild(defs);
-}
-
 /** Spawn a single soft fading move trail on the given 800x800 SVG overlay. */
 export function spawnBoardTrail(overlayId: string, opts: TrailOptions): void {
   if (!app.OPT.moveTrail || app.OPT.anim === 'off' || prefersReducedMotion()) return;
@@ -65,7 +54,6 @@ export function spawnBoardTrail(overlayId: string, opts: TrailOptions): void {
 
   const svg = $(overlayId) as SVGSVGElement | null;
   if (!svg) return;
-  ensureOverlayDefs(svg, overlayId);
 
   const [x1, y1] = boardPoint(opts.from, opts.flip);
   const [x2, y2] = boardPoint(opts.to, opts.flip);
@@ -78,27 +66,22 @@ export function spawnBoardTrail(overlayId: string, opts: TrailOptions): void {
   const isOpp = opts.isOpponent;
   const isCap = !!opts.isCapture;
 
-  // Handcrafted wooden-parlour palette:
-  // Own move -> warm brass-gold; Opponent move -> warm terracotta-coral
   const glowColor = isOpp ? (isCap ? '#E84D38' : '#E86E43') : isCap ? '#F2B844' : '#E8BF52';
   const coreColor = isOpp ? '#FFD1BA' : '#FFF4C9';
   const peakOpacity = isSubtle ? 0.56 : isCap ? 0.86 : 0.74;
-  const dur = isSubtle ? 390 : isCap ? 620 : 520;
+  const dur = isSubtle ? 360 : isCap ? 560 : 480;
 
-  // Compute tapered ribbon / graceful knight curve
   const g = document.createElementNS(SVG_NS, 'g');
   g.setAttribute('class', `move-trail ${isOpp ? 'is-opp' : 'is-own'}${isCap ? ' is-cap' : ''}`);
 
   let dPath = '';
   if (opts.isKnight) {
-    // Graceful L-arc curve for Knight leaps
     const mx = (x1 + x2) / 2;
     const my = (y1 + y2) / 2;
     const nx = -dy / dist;
     const ny = dx / dist;
-    const curve = 38;
-    const cx = mx + nx * curve;
-    const cy = my + ny * curve;
+    const cx = mx + nx * 38;
+    const cy = my + ny * 38;
     dPath = `M ${x1.toFixed(1)} ${y1.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}`;
   } else {
     dPath = `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`;
@@ -113,28 +96,37 @@ export function spawnBoardTrail(overlayId: string, opts: TrailOptions): void {
   linGrad.setAttribute('x2', x2.toFixed(1));
   linGrad.setAttribute('y2', y2.toFixed(1));
   linGrad.innerHTML = `
-    <stop offset="0%" stop-color="${glowColor}" stop-opacity="0.06"/>
+    <stop offset="0%" stop-color="${glowColor}" stop-opacity="0.05"/>
     <stop offset="48%" stop-color="${glowColor}" stop-opacity="0.62"/>
     <stop offset="100%" stop-color="${coreColor}" stop-opacity="0.96"/>`;
   g.appendChild(linGrad);
 
-  // Soft wide outer glow ribbon
-  const glowPath = document.createElementNS(SVG_NS, 'path');
-  glowPath.setAttribute('d', dPath);
-  glowPath.setAttribute('fill', 'none');
-  glowPath.setAttribute('stroke', `url(#${gradId})`);
-  glowPath.setAttribute('stroke-width', isCap ? '36' : '28');
-  glowPath.setAttribute('stroke-linecap', 'round');
-  glowPath.setAttribute('filter', `url(#${overlayId}-blur)`);
-  glowPath.setAttribute('opacity', '0.78');
-  g.appendChild(glowPath);
+  // Layer 1: Wide soft outer halo (zero Gaussian blur cost!)
+  const haloPath = document.createElementNS(SVG_NS, 'path');
+  haloPath.setAttribute('d', dPath);
+  haloPath.setAttribute('fill', 'none');
+  haloPath.setAttribute('stroke', `url(#${gradId})`);
+  haloPath.setAttribute('stroke-width', isCap ? '40' : '32');
+  haloPath.setAttribute('stroke-linecap', 'round');
+  haloPath.setAttribute('opacity', '0.20');
+  g.appendChild(haloPath);
 
-  // Crisp subtle inner core streak
+  // Layer 2: Mid warm luminous body
+  const midPath = document.createElementNS(SVG_NS, 'path');
+  midPath.setAttribute('d', dPath);
+  midPath.setAttribute('fill', 'none');
+  midPath.setAttribute('stroke', `url(#${gradId})`);
+  midPath.setAttribute('stroke-width', isCap ? '22' : '18');
+  midPath.setAttribute('stroke-linecap', 'round');
+  midPath.setAttribute('opacity', '0.42');
+  g.appendChild(midPath);
+
+  // Layer 3: Crisp inner bright core streak
   const corePath = document.createElementNS(SVG_NS, 'path');
   corePath.setAttribute('d', dPath);
   corePath.setAttribute('fill', 'none');
   corePath.setAttribute('stroke', `url(#${gradId})`);
-  corePath.setAttribute('stroke-width', isCap ? '13' : '10');
+  corePath.setAttribute('stroke-width', isCap ? '10' : '8');
   corePath.setAttribute('stroke-linecap', 'round');
   corePath.setAttribute('opacity', '0.88');
   g.appendChild(corePath);
@@ -143,23 +135,22 @@ export function spawnBoardTrail(overlayId: string, opts: TrailOptions): void {
   const startDot = document.createElementNS(SVG_NS, 'circle');
   startDot.setAttribute('cx', x1.toFixed(1));
   startDot.setAttribute('cy', y1.toFixed(1));
-  startDot.setAttribute('r', '10');
+  startDot.setAttribute('r', '9');
   startDot.setAttribute('fill', glowColor);
-  startDot.setAttribute('opacity', '0.45');
+  startDot.setAttribute('opacity', '0.42');
   g.appendChild(startDot);
 
-  // Subtle destination flare (slightly richer on captures)
+  // Subtle destination flare (richer on captures)
   const endRing = document.createElementNS(SVG_NS, 'circle');
   endRing.setAttribute('cx', x2.toFixed(1));
   endRing.setAttribute('cy', y2.toFixed(1));
-  endRing.setAttribute('r', isCap ? '36' : '24');
+  endRing.setAttribute('r', isCap ? '34' : '22');
   endRing.setAttribute('fill', 'none');
   endRing.setAttribute('stroke', isCap ? coreColor : glowColor);
-  endRing.setAttribute('stroke-width', isCap ? '6' : '4');
-  endRing.setAttribute('opacity', isCap ? '0.82' : '0.52');
+  endRing.setAttribute('stroke-width', isCap ? '5.5' : '3.5');
+  endRing.setAttribute('opacity', isCap ? '0.80' : '0.48');
   g.appendChild(endRing);
 
-  // Enforce active trail cap so rapid play never accumulates DOM nodes
   let list = activeByOverlay.get(overlayId);
   if (!list) {
     list = [];
@@ -199,7 +190,7 @@ export function spawnBoardTrail(overlayId: string, opts: TrailOptions): void {
   const tid = setTimeout(() => {
     cleanupTimers.delete(tid);
     cleanup();
-  }, dur + 90);
+  }, dur + 80);
   cleanupTimers.add(tid);
 }
 

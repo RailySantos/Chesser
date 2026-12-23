@@ -31,7 +31,7 @@ import {
   resetRenderCaches,
   showComboCallout,
 } from './render';
-import { app, $, canInteractSide, cardElFor, say } from './state';
+import { app, $, canInteractSide, cardElFor, say, setInMatchLayout } from './state';
 import { saveStorage } from './storage';
 
 /* ============================================================================
@@ -163,10 +163,16 @@ export function queuePremove(
   const now = performance.now();
   const waitMs = Math.max(0, (S.ready[c] || 0) - now, (S.rec[from] || 0) - now);
   const cardEl = cardElFor(c);
-  if (cardEl) {
-    cardEl.classList.remove('deny');
-    void cardEl.offsetWidth;
-    cardEl.classList.add('deny');
+  if (cardEl && app.OPT.anim !== 'off') {
+    cardEl.animate(
+      [
+        { transform: 'translate3d(0,0,0)' },
+        { transform: 'translate3d(-5px,0,0)', offset: 0.25 },
+        { transform: 'translate3d(5px,0,0)', offset: 0.75 },
+        { transform: 'translate3d(0,0,0)' },
+      ],
+      { duration: 220, easing: 'ease-out' }
+    );
   }
   const idx = app.Q[c].length;
   say(
@@ -493,6 +499,7 @@ export function cleanupMatchSession(opts?: { keepOnline?: boolean }): void {
 
 export function returnToMainMenu(): void {
   cleanupMatchSession();
+  setInMatchLayout(false);
   document.body.classList.remove('mode-supreme');
   delete document.body.dataset.atmo;
   app.ATMO = 'calm';
@@ -552,6 +559,7 @@ export function startMatch(): void {
   if (menu) menu.hidden = true;
   if (game) game.hidden = false;
   if (m) m.hidden = true;
+  setInMatchLayout(true);
   const netPill = $('match-net-pill');
   if (netPill) netPill.hidden = true;
 
@@ -803,6 +811,7 @@ export function applyOnlineState(msg: StateMsg): void {
   if (game) game.hidden = false;
   if (isNewMatch && m) m.hidden = true;
   if (chatBox) chatBox.hidden = false;
+  setInMatchLayout(true);
 
   if (msg.last && !matchedOptimistic) {
     fxMove(msg.last.c, msg.last.from, msg.last.to, prevCheck, false);

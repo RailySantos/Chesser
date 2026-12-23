@@ -36,7 +36,7 @@ import {
   getAuthHeaders,
   getAuthQuery,
 } from './net';
-import { app, $, escHtml, toast } from './state';
+import { app, $, escHtml, setInMatchLayout, toast } from './state';
 import { clearBoardTrails, spawnBoardTrail } from './trails';
 
 const LOCAL_PZ_KEY = 'chesser_daily_puzzle_v1';
@@ -1143,6 +1143,7 @@ async function restartDailyPuzzle(): Promise<void> {
 export async function openDailyPuzzle(): Promise<void> {
   bindPuzzleEventsOnce();
   clearPuzzleTimers();
+  setInMatchLayout(false);
 
   const menu = $('menu');
   const game = $('game');

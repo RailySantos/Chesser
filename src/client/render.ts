@@ -27,7 +27,22 @@ let lastSupKey = '';
 let lastStatusKey = '';
 let lastModeBadgeKey = '';
 let lastAtmoKey = '';
+let cachedBoardWidth = 0;
+let boardResizeObs: ResizeObserver | null = null;
 const lastCardKey: Record<Color, string> = { w: '', b: '' };
+
+/** GPU-composited board border flash (animates opacity only — zero box-shadow main-thread repaints!). */
+export function flashBoard(color: string, duration = 520): void {
+  if (app.OPT.anim === 'off') return;
+  const fl = $('board-flash');
+  if (!fl) return;
+  fl.style.borderColor = color;
+  fl.animate([{ opacity: 0.92 }, { opacity: 0 }], {
+    duration,
+    easing: 'ease-out',
+    fill: 'forwards',
+  });
+}
 
 // Fast cached DOM refs for the 60fps tick() loop (zero querySelector per frame!)
 export interface TickDomCache {
@@ -140,6 +155,19 @@ function ensureBoardDom(bd: HTMLElement): void {
   bd.textContent = '';
   bd.appendChild(frag);
   mountedFlip = app.FLIP;
+
+  // Track board width via ResizeObserver (avoids forced synchronous layout reads in playFx!)
+  if (typeof ResizeObserver !== 'undefined' && !boardResizeObs) {
+    boardResizeObs = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.contentRect.width > 0) cachedBoardWidth = entry.contentRect.width;
+      }
+    });
+    boardResizeObs.observe(bd);
+  }
+  if (cachedBoardWidth <= 0) {
+    cachedBoardWidth = bd.clientWidth || 400;
+  }
 }
 
 export function sqCenter(i: number): [number, number] {
@@ -353,9 +381,8 @@ export function playFx(): void {
     return;
   }
 
-  const cs = bd.clientWidth / 8;
+  const cs = (cachedBoardWidth > 0 ? cachedBoardWidth : bd.clientWidth || 400) / 8;
   const mult = app.OPT.anim === 'subtle' ? 0.65 : 1;
-  const shell = $('board-shell');
 
   for (const k of keys) {
     const idx = Number(k);
@@ -431,17 +458,11 @@ export function playFx(): void {
           el.querySelectorAll('.fx,.pt').forEach((n) => n.remove());
         }, 800);
       }
-      if (e.chk && shell) {
-        shell.animate(
-          [{ boxShadow: '0 0 0 17px #e5484d,0 0 70px 16px #e5484daa', offset: 0 }],
-          { duration: 680 }
-        );
+      if (e.chk) {
+        flashBoard('#e5484d', 620);
       }
-      if (e.esc && shell) {
-        shell.animate(
-          [{ boxShadow: '0 0 0 17px #4dc76d,0 0 60px 12px #4dc76d99', offset: 0 }],
-          { duration: 580 }
-        );
+      if (e.esc) {
+        flashBoard('#4dc76d', 520);
       }
     }
   }
@@ -466,11 +487,7 @@ export function showComboCallout(c: Color, info: ComboInfo): void {
   }, 1850);
 
   if (info.tier >= 3 && app.OPT.anim === 'full') {
-    const shell = $('board-shell');
-    shell?.animate(
-      [{ boxShadow: `0 0 0 17px ${info.color}88,0 0 65px 14px ${info.color}66`, offset: 0 }],
-      { duration: 480 }
-    );
+    flashBoard(info.color, 440);
   }
 }
 
@@ -853,9 +870,9 @@ export function render(): void {
       if (supKey !== lastSupKey) {
         lastSupKey = supKey;
         const fzLeft = Math.max(0, fz.until - now);
-        const pct = Math.max(0, Math.min(100, (fzLeft / fz.durMs) * 100));
+        const scale = Math.max(0, Math.min(1, fzLeft / fz.durMs));
         supHud.hidden = false;
-        supHud.innerHTML = `<div class="sup-row"><span>❄ <b>CHECKMATE FREEZE</b> — ${escHtml(app.P[fz.attacker])} captures!</span><span class="sup-time">${(fzLeft / 1000).toFixed(1)}s</span></div><div class="sup-bar"><i class="sup-fill" style="width:${pct.toFixed(1)}%"></i></div>`;
+        supHud.innerHTML = `<div class="sup-row"><span>❄ <b>CHECKMATE FREEZE</b> — ${escHtml(app.P[fz.attacker])} captures!</span><span class="sup-time">${(fzLeft / 1000).toFixed(1)}s</span></div><div class="sup-bar"><i class="sup-fill" style="transform:scaleX(${scale.toFixed(4)})"></i></div>`;
         tickDom.supTime = supHud.querySelector('.sup-time');
         tickDom.supFill = supHud.querySelector<HTMLElement>('.sup-fill');
       }

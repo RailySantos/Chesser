@@ -263,6 +263,7 @@ export const DEFAULT_OPT: VisualOptions = {
   coords: true,
   orientation: 'auto',
   highContrast: false,
+  focusMode: false,
 };
 
 export const DEFAULT_PROFILE: LocalProfile = {

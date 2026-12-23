@@ -32,6 +32,7 @@ export interface VisualOptions {
   coords: boolean;
   orientation: BoardOrientationPref;
   highContrast: boolean;
+  focusMode: boolean;
 }
 
 export interface LocalRecentMatch {

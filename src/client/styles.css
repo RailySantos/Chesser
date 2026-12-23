@@ -95,6 +95,7 @@ body{
    ============================================================================ */
 .bg-decor{
   position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:0;
+  transform:translateZ(0);contain:strict;
 }
 .scene-svg{
   position:absolute;inset:0;width:100%;height:100%;
@@ -149,7 +150,7 @@ body[data-atmo="finale"] .fx.ring{border-color:#F0963E;box-shadow:0 0 14px #E86A
 .atmo-pill.atmo-intense{background:#F7E5D0;border-color:#C77529;color:#6E380C}
 .atmo-pill.atmo-finale{background:#F8DCD8;border-color:#B85242;color:#731E17;box-shadow:0 0 10px #B8524233}
 
-body.noanim .dust-mote{animation:none!important}
+body.noanim .dust-mote,body.in-match .dust-mote,body.perf-lite .dust-mote{display:none!important}
 @media (prefers-reduced-motion: reduce){
   .dust-mote{animation:none!important}
   .bg-atmo,.board-shell{transition:none!important}
@@ -491,7 +492,7 @@ main{animation:screenIn .28s cubic-bezier(.22,1,.36,1)}
   background:#102840;border:1.5px solid #8AD6FF;border-radius:8px;padding:3px 8px;min-width:48px;text-align:center;
 }
 .supreme-hud .sup-bar{height:6px;background:#0C1F33;border-radius:999px;overflow:hidden;margin-top:6px;border:1px solid #59AEDB}
-.supreme-hud .sup-fill{display:block;height:100%;background:linear-gradient(90deg,#8AD6FF,#F7DA88);transition:width .08s linear}
+.supreme-hud .sup-fill{display:block;height:100%;width:100%;background:linear-gradient(90deg,#8AD6FF,#F7DA88);transform-origin:left center;will-change:transform}
 .board-shell.is-frozen{
   box-shadow:0 0 0 4px #8EE0FF,0 0 0 13px #1E5078,0 0 0 17px #F0C968,0 0 44px 8px #68C8FF99,0 24px 48px #000000B8;
   animation:fzPulse 1s ease-in-out infinite alternate;
@@ -518,11 +519,12 @@ body.mode-supreme .match-bar{border-color:#A84436}
 /* ============================================================================
    GAMEPLAY 3-COLUMN TABLETOP LAYOUT
    ============================================================================ */
-#game{padding:12px 14px 18px;max-width:1380px;margin:0 auto;width:100%}
+#game{padding:10px 14px 12px;max-width:1380px;margin:0 auto;width:100%}
 .game-grid{
   display:grid;
-  grid-template-columns:minmax(204px,248px) minmax(320px,min(568px,calc(100svh - 178px))) minmax(214px,260px);
+  grid-template-columns:minmax(204px,248px) minmax(320px,min(548px,calc(100svh - 168px))) minmax(214px,260px);
   gap:14px;align-items:start;justify-content:center;width:100%;
+  transition:grid-template-columns .2s ease;
 }
 .col-left,.col-right{display:flex;flex-direction:column;gap:10px;min-width:0}
 .col-center{display:flex;flex-direction:column;gap:9px;align-items:stretch;min-width:0}
@@ -632,6 +634,10 @@ body.mode-supreme .match-bar{border-color:#A84436}
   display:grid;grid-template:repeat(8,1fr)/repeat(8,1fr);
   border-radius:4px;overflow:visible;user-select:none;touch-action:none;
   contain:layout style;
+}
+.board-flash{
+  position:absolute;inset:-14px;border-radius:16px;border:7px solid transparent;
+  opacity:0;pointer-events:none;z-index:13;will-change:opacity;
 }
 #board-overlay{
   position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:12;overflow:visible;
@@ -769,32 +775,35 @@ body.mode-supreme .match-bar{border-color:#A84436}
 }
 .sq .pc{
   width:88%;height:88%;overflow:visible;
-  filter:drop-shadow(0 4px 2.5px #00000070);
-  transition:transform .14s cubic-bezier(.2,1.4,.4,1),filter .14s ease,opacity .15s;
+  filter:drop-shadow(0 3px 2px #00000066);
+  transition:transform .13s cubic-bezier(.2,1.4,.4,1),opacity .14s;
 }
 @media(hover:hover){
-  .sq.can-grab:hover .pc{transform:translateY(-6%) scale(1.07) rotate(-1.5deg);filter:drop-shadow(0 7px 4px #00000080)}
+  .sq.can-grab:hover .pc{transform:translateY(-6%) scale(1.07) rotate(-1.5deg)}
 }
-.sq.sel .pc{
-  transform:translateY(-10%) scale(1.13);
-  filter:drop-shadow(0 10px 6px #00000088) drop-shadow(0 0 10px #E6B83C);
-}
-.sq.chk .pc{animation:thr .55s infinite alternate}
-@keyframes thr{to{transform:scale(1.11) rotate(2deg);filter:drop-shadow(0 0 12px #D94545)}}
-.sq.is-hanging .pc{animation:wobble 1.2s ease-in-out infinite}
+.sq.sel .pc{transform:translateY(-10%) scale(1.13)}
+.sq.chk .pc{animation:thr .55s infinite alternate;will-change:transform}
+@keyframes thr{to{transform:scale(1.1) rotate(2deg)}}
+.sq.is-hanging .pc{animation:wobble 1.2s ease-in-out infinite;will-change:transform}
 @keyframes wobble{0%,100%{transform:rotate(0)}25%{transform:rotate(-2.5deg)}75%{transform:rotate(2.5deg)}}
 .sq.mate .pc{animation:mate 1s forwards!important}
-@keyframes mate{to{transform:rotate(82deg) translateY(24%);opacity:.55;filter:grayscale(1)}}
+@keyframes mate{to{transform:rotate(82deg) translateY(24%);opacity:.55}}
 .sq.ds .p{opacity:.22;transform:scale(.92)}
 
-/* Capture Recovery Circular Progress Indicator */
-.sq.rec .pc{opacity:.68;filter:saturate(.75) drop-shadow(0 2px 2px #0006)}
+/* Capture Recovery Circular Progress Indicator (Zero SVG blur filter for 60 FPS!) */
+.sq.rec .pc{opacity:.68}
 .rec-ring{
   position:absolute;inset:4%;width:92%;height:92%;pointer-events:none;z-index:7;
   transform:rotate(-90deg);
 }
 .rec-ring circle.bg{fill:none;stroke:#142840AA;stroke-width:6}
-.rec-ring circle.fg{fill:none;stroke:#68B8FF;stroke-width:6;stroke-linecap:round;filter:drop-shadow(0 0 4px #5AA9FF)}
+.rec-ring circle.fg{fill:none;stroke:#68B8FF;stroke-width:6.5;stroke-linecap:round}
+.sq.side-cd .pc{opacity:.88}
+body.perf-lite .sq .pc,body.perf-lite .drag{filter:none!important}
+@media (max-width:780px),(pointer:coarse){
+  .sq .pc{filter:none}
+  .modal{backdrop-filter:none;background:#1A0F09DC}
+}
 
 /* Floating Dragged Piece (GPU translate3d composited) */
 .drag{
@@ -820,7 +829,7 @@ body.mode-supreme .match-bar{border-color:#A84436}
 @keyframes gh{0%{transform:none;filter:none}25%{transform:scale(1.15) rotate(-8deg);filter:brightness(1.6)}100%{transform:translateY(42%) scale(.15) rotate(48deg);opacity:0}}
 
 #msg{
-  min-height:1.45em;margin-top:16px;text-align:center;color:#FAF7F1;font-weight:700;font-size:.92rem;
+  min-height:1.3em;margin-top:6px;text-align:center;color:#FAF7F1;font-weight:700;font-size:.88rem;
   text-shadow:0 2px 6px #180C05;
 }
 
@@ -836,8 +845,9 @@ body.mode-supreme .match-bar{border-color:#A84436}
 #hist li{padding:5px 3px;border-bottom:1px solid var(--ivory-line);display:flex;gap:6px;align-items:center;color:var(--ink-mid)}
 #hist time{margin-left:auto;color:var(--ink-mu);font-size:.75rem}
 #hist .w b{color:#24160E}#hist .b b{color:#3F4A70}
-.game-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.game-actions{display:grid;grid-template-columns:1fr 1fr;gap:7px}
 .act-btn{width:100%}
+.focus-pill-btn{padding:4px 10px;font-size:.75rem;border-radius:9px;white-space:nowrap;min-height:auto}
 
 /* ============================================================================
    SOLID CARVED-WOOD & SOFT OFF-WHITE MODALS
@@ -1449,18 +1459,6 @@ body.subtleanim .hero .p,body.subtleanim .sq.is-hanging .pc,body.subtleanim .dus
   .cab-nav{flex-direction:row;flex-wrap:wrap}
   .cab-tab{width:auto;flex:1;justify-content:center;padding:8px 10px;font-size:.8rem}
   .swatch-grid{grid-template-columns:1fr}
-  #game{padding:10px 10px 18px;max-width:100vw;overflow-x:hidden}
-  .game-grid{grid-template-columns:minmax(0,1fr);gap:10px;width:100%}
-  .col-center{order:1;width:100%;max-width:100%}
-  .col-left{order:2;width:100%;max-width:100%}
-  .col-right{order:3;display:flex;flex-direction:column;width:100%;max-width:100%}
-  .match-bar{padding:7px 10px;gap:6px;flex-wrap:wrap}
-  .status-pill{font-size:.82rem}
-  .board-shell{
-    width:min(100%,calc(100vw - 38px));margin:6px auto;
-    box-shadow:0 0 0 2px #24160E,0 0 0 8px #7D5232,0 0 0 10px #24160E,0 14px 26px #000A;
-  }
-  .game-actions{grid-template-columns:1fr 1fr}
   .av-grid{grid-template-columns:repeat(3,1fr)}
   .kpi-grid{grid-template-columns:repeat(2,1fr)}
   .ach-grid{grid-template-columns:1fr}
@@ -1468,6 +1466,185 @@ body.subtleanim .hero .p,body.subtleanim .sq.is-hanging .pc,body.subtleanim .dus
   .rp-timeline{max-height:190px}
   .box{padding:16px 15px}
   button{min-height:42px}
+}
+
+/* ============================================================================
+   CHESSER 1.0: ZERO-SCROLL ONE-SCREEN MOBILE GAMEPLAY & FOCUS MODE
+   ============================================================================ */
+
+/* Desktop & Tablet Focus Mode (Chess.com-inspired minimal tabletop) */
+body.in-match.focus-mode #game{
+  height:100dvh;max-height:100dvh;overflow:hidden;
+  padding:10px 14px 10px;display:flex;align-items:center;justify-content:center;
+}
+body.in-match.focus-mode .game-grid{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:7px;width:min(94vw,680px);height:100%;max-height:100%;
+}
+body.in-match.focus-mode .col-left,
+body.in-match.focus-mode .col-center,
+body.in-match.focus-mode .col-right{display:contents}
+body.in-match.focus-mode #mat-panel,
+body.in-match.focus-mode .stats-box,
+body.in-match.focus-mode .hist-box,
+body.in-match.focus-mode .clarity-legend,
+body.in-match.focus-mode #online-chat-box,
+body.in-match.focus-mode .mode-badge{display:none!important}
+body.in-match.focus-mode .match-bar{
+  order:1;width:100%;padding:5px 10px;gap:8px;flex-shrink:0;
+}
+body.in-match.focus-mode #card-top{order:2;width:100%;flex-shrink:0}
+body.in-match.focus-mode #supreme-hud{order:3;width:100%;margin:0;padding:4px 10px;font-size:.76rem;flex-shrink:0}
+body.in-match.focus-mode .board-shell{
+  order:4;margin:4px auto;flex-shrink:0;
+  width:min(620px,calc(100vw - 44px),calc(100dvh - 236px));
+}
+body.in-match.focus-mode #card-bot{order:5;width:100%;flex-shrink:0}
+body.in-match.focus-mode .game-actions{
+  order:6;width:100%;display:grid;grid-template-columns:repeat(4,1fr);gap:6px;flex-shrink:0;
+}
+body.in-match.focus-mode .game-actions button{min-height:34px;padding:5px 8px;font-size:.78rem}
+body.in-match.focus-mode .card{
+  padding:6px 11px;gap:4px;border-left-width:5px;
+  display:grid;grid-template-columns:1fr auto;align-items:center;column-gap:10px;
+}
+body.in-match.focus-mode .card .caps-tray,
+body.in-match.focus-mode .card .card-foot{display:none}
+body.in-match.focus-mode .card .card-av{width:30px;height:30px;border-radius:8px}
+body.in-match.focus-mode .card .card-av svg{width:26px;height:26px}
+body.in-match.focus-mode .card .card-name{font-size:.88rem}
+body.in-match.focus-mode .card .card-sub{font-size:.69rem;margin-top:0}
+body.in-match.focus-mode .card .cd-row{font-size:.75rem;justify-content:flex-end;gap:6px}
+body.in-match.focus-mode .card .barw{grid-column:1/-1;height:6px;margin-top:1px}
+body.in-match.focus-mode #msg{
+  position:fixed;bottom:56px;left:50%;transform:translateX(-50%);margin:0;z-index:40;
+  background:#24160EE6;border:1.5px solid #DFBA78;border-radius:999px;padding:4px 13px;
+  font-size:.78rem;min-height:0;pointer-events:none;white-space:nowrap;max-width:92vw;overflow:hidden;text-overflow:ellipsis;
+}
+body.in-match.focus-mode #msg:empty{display:none}
+
+/* Zero-Scroll One-Screen Mobile Gameplay (Portrait <= 959px & Android APK) */
+@media (max-width:959px){
+  html.in-match-lock,body.in-match-lock{
+    height:100vh;height:100dvh;max-height:100dvh;
+    overflow:hidden!important;overscroll-behavior:none!important;
+    padding:0!important;
+  }
+  body.in-match .music-fab{display:none!important}
+  body.in-match #game{
+    height:100vh;height:100dvh;max-height:100dvh;width:100vw;max-width:100vw;
+    overflow:hidden;
+    padding:calc(6px + env(safe-area-inset-top,0px)) 8px calc(6px + env(safe-area-inset-bottom,0px));
+    display:flex;flex-direction:column;
+  }
+  body.in-match .game-grid{
+    display:flex;flex-direction:column;align-items:center;justify-content:space-between;
+    gap:5px;width:100%;height:100%;max-height:100%;min-height:0;
+  }
+  body.in-match .col-left,
+  body.in-match .col-center,
+  body.in-match .col-right{display:contents}
+
+  /* Hide non-essential desktop sidebars on 1-screen mobile so board + both players + controls fit 100% */
+  body.in-match #mat-panel,
+  body.in-match .stats-box,
+  body.in-match .hist-box,
+  body.in-match .clarity-legend,
+  body.in-match #online-chat-box{display:none!important}
+
+  body.in-match .match-bar{
+    order:1;width:100%;padding:5px 8px;gap:6px;flex-wrap:nowrap;flex-shrink:0;border-radius:11px;
+  }
+  body.in-match .timer-pill{font-size:.82rem;padding:4px 7px;border-radius:7px}
+  body.in-match .status-pill{font-size:.76rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  body.in-match .mode-badge{font-size:.66rem;padding:3px 6px;white-space:nowrap}
+  body.in-match .focus-pill-btn{min-height:28px;padding:3px 8px;font-size:.7rem}
+
+  body.in-match #card-top{order:2;width:100%;flex-shrink:0}
+  body.in-match #supreme-hud{order:3;width:100%;margin:0;padding:4px 8px;font-size:.72rem;flex-shrink:0}
+
+  body.in-match .board-shell{
+    order:4;margin:2px auto;flex-shrink:0;
+    width:min(calc(100vw - 26px),calc(100dvh - 238px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px)));
+    box-shadow:0 0 0 2px #24160E,0 0 0 7px #7D5232,0 0 0 9px #24160E,0 10px 22px #000A;
+  }
+  body.in-match.mode-supreme .board-shell{
+    width:min(calc(100vw - 26px),calc(100dvh - 274px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px)));
+  }
+
+  body.in-match #card-bot{order:5;width:100%;flex-shrink:0}
+
+  /* Compact single-row mobile player strips with avatar, name, check/rating & live 60fps cooldown bar */
+  body.in-match .card{
+    padding:5px 9px;gap:3px;border-radius:11px;border-left-width:5px;
+    display:grid;grid-template-columns:1fr auto;align-items:center;column-gap:8px;
+  }
+  body.in-match .card .caps-tray,
+  body.in-match .card .card-foot{display:none}
+  body.in-match .card .card-head{gap:7px;min-width:0}
+  body.in-match .card .card-av{width:30px;height:30px;border-radius:8px}
+  body.in-match .card .card-av svg{width:26px;height:26px}
+  body.in-match .card .card-name{font-size:.84rem;line-height:1.1}
+  body.in-match .card .card-sub{font-size:.66rem;gap:4px;margin-top:1px;flex-wrap:nowrap;overflow:hidden}
+  body.in-match .card .card-sub > span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  body.in-match .card .cd-row{font-size:.72rem;white-space:nowrap}
+  body.in-match .card .cd-row small{display:none}
+  body.in-match .card .barw{grid-column:1/-1;height:6px;margin-top:1px}
+
+  body.in-match .game-actions{
+    order:6;width:100%;display:grid;grid-template-columns:repeat(4,1fr);gap:6px;flex-shrink:0;
+  }
+  body.in-match .game-actions button{
+    min-height:36px;padding:4px 4px;font-size:.72rem;border-radius:9px;white-space:nowrap;
+  }
+
+  /* Floating non-blocking status message pill (never pushes layout or triggers scroll!) */
+  body.in-match #msg{
+    position:fixed;bottom:calc(48px + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);
+    margin:0;z-index:45;min-height:0;pointer-events:none;
+    background:#24160EE8;border:1.5px solid #DFBA78;border-radius:999px;padding:4px 12px;
+    font-size:.74rem;max-width:92vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  body.in-match #msg:empty{display:none}
+
+  /* Mobile Focus Mode: ultra-slim player strips & maximum chessboard size */
+  body.in-match.focus-mode .mode-badge,
+  body.in-match.focus-mode .card .card-sub,
+  body.in-match.focus-mode .card .card-av{display:none!important}
+  body.in-match.focus-mode .card{padding:4px 9px}
+  body.in-match.focus-mode .board-shell{
+    width:min(calc(100vw - 20px),calc(100dvh - 196px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px)));
+  }
+}
+
+/* Mobile Landscape Zero-Scroll Layout (e.g. 640x360, 844x390 phones held sideways) */
+@media (max-height:540px) and (orientation:landscape){
+  html.in-match-lock,body.in-match-lock{
+    height:100vh;height:100dvh;max-height:100dvh;overflow:hidden!important;overscroll-behavior:none!important;padding:0!important;
+  }
+  body.in-match .music-fab{display:none!important}
+  body.in-match #game{
+    height:100vh;height:100dvh;max-height:100dvh;width:100vw;max-width:100vw;overflow:hidden;
+    padding:6px max(10px,env(safe-area-inset-right,0px)) 6px max(10px,env(safe-area-inset-left,0px));
+  }
+  body.in-match .game-grid{
+    display:grid!important;
+    grid-template-columns:auto minmax(220px,1fr)!important;
+    grid-template-rows:auto auto auto 1fr auto!important;
+    column-gap:14px;row-gap:6px;align-items:center;height:100%;max-height:100%;
+  }
+  body.in-match .col-left,body.in-match .col-center,body.in-match .col-right{display:contents}
+  body.in-match #mat-panel,body.in-match .stats-box,body.in-match .hist-box,body.in-match .clarity-legend,body.in-match #online-chat-box{display:none!important}
+  body.in-match .board-shell{
+    grid-column:1;grid-row:1 / -1;order:unset;margin:0;
+    width:min(calc(100dvh - 28px),calc(52vw))!important;
+    box-shadow:0 0 0 2px #24160E,0 0 0 7px #7D5232,0 0 0 9px #24160E,0 10px 22px #000A;
+  }
+  body.in-match .match-bar{grid-column:2;grid-row:1;order:unset;width:100%}
+  body.in-match #card-top{grid-column:2;grid-row:2;order:unset;width:100%}
+  body.in-match #supreme-hud{grid-column:2;grid-row:3;order:unset;width:100%;margin:0}
+  body.in-match #card-bot{grid-column:2;grid-row:4;order:unset;width:100%;align-self:start}
+  body.in-match .game-actions{grid-column:2;grid-row:5;order:unset;width:100%;grid-template-columns:repeat(4,1fr)}
 }
 
 /* ============================================================================

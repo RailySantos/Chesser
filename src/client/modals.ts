@@ -706,7 +706,8 @@ export function openSettings(testRes?: string, initialTab?: SettingsTab): void {
       | 'moveTrail'
       | 'lastMoveHl'
       | 'coords'
-      | 'highContrast',
+      | 'highContrast'
+      | 'focusMode',
     on: boolean
   ): string =>
     `<button type="button" class="px-toggle ${on ? 'is-on' : 'is-off'}" data-opt="${k}:${!on}" role="switch" aria-checked="${on}">${on ? 'ON' : 'OFF'}</button>`;
@@ -891,6 +892,13 @@ export function openSettings(testRes?: string, initialTab?: SettingsTab): void {
           <small>Highlight origin &amp; landing squares differently for your vs. opponent moves.</small>
         </div>
         ${toggle('lastMoveHl', app.OPT.lastMoveHl)}
+      </div>
+      <div class="set-row">
+        <div class="set-info">
+          <b>Focus Mode (Minimal Board)</b>
+          <small>Hide side panels and maximize the chessboard during matches (shortcut: Z).</small>
+        </div>
+        ${toggle('focusMode', !!app.OPT.focusMode)}
       </div>
       <div class="set-row">
         <div class="set-info">

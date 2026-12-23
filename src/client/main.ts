@@ -81,6 +81,7 @@ import {
   openDailyPuzzle,
 } from './puzzle';
 import {
+  flashBoard,
   getRecDomEntry,
   getSquareEl,
   getTickDomCache,
@@ -129,6 +130,11 @@ import type {
    ============================================================================ */
 let rafId = 0;
 let lastAiPoll = 0;
+let lastFrameTs = 0;
+let fpsFrames = 0;
+let fpsAccumMs = 0;
+let lowFpsStreak = 0;
+const recDashCache = new Map<number, string>();
 const lastBarScale: Record<Color, number> = { w: -1, b: -1 };
 const lastBarBg: Record<Color, string> = { w: '', b: '' };
 const lastCardState: Record<Color, string> = { w: '', b: '' };
@@ -141,6 +147,11 @@ function resetTickState(): void {
   lastCardState.w = '';
   lastCardState.b = '';
   lastAiPoll = 0;
+  lastFrameTs = 0;
+  fpsFrames = 0;
+  fpsAccumMs = 0;
+  lowFpsStreak = 0;
+  recDashCache.clear();
 }
 
 export function stopGameLoop(): void {
@@ -165,6 +176,35 @@ function tick(): void {
   }
 
   const now = performance.now();
+
+  // Lightweight 60 FPS frame-time telemetry + automatic graceful degradation on very slow phones
+  if (lastFrameTs > 0) {
+    const dt = now - lastFrameTs;
+    if (dt > 0 && dt < 250) {
+      fpsFrames += 1;
+      fpsAccumMs += dt;
+      if (fpsAccumMs >= 1000) {
+        const avgMs = fpsAccumMs / fpsFrames;
+        const fps = Math.min(120, Math.round(1000 / Math.max(1, avgMs)));
+        const gameEl = $('game');
+        if (gameEl) {
+          gameEl.dataset.fps = String(fps);
+          gameEl.dataset.framems = avgMs.toFixed(1);
+        }
+        if (fps < 38) {
+          lowFpsStreak += 1;
+          if (lowFpsStreak >= 3) document.body.classList.add('perf-lite');
+        } else if (fps >= 52) {
+          lowFpsStreak = 0;
+          document.body.classList.remove('perf-lite');
+        }
+        fpsFrames = 0;
+        fpsAccumMs = 0;
+      }
+    }
+  }
+  lastFrameTs = now;
+
   const dom = getTickDomCache();
   const promoPaused = app.PENDING_PROMO !== null;
 
@@ -182,8 +222,8 @@ function tick(): void {
       if (dom.supTime.textContent !== nextSec) dom.supTime.textContent = nextSec;
     }
     if (dom.supFill) {
-      const pct = Math.max(0, Math.min(100, (fzLeft / fz.durMs) * 100));
-      dom.supFill.style.width = `${pct.toFixed(1)}%`;
+      const scale = Math.max(0, Math.min(1, fzLeft / fz.durMs));
+      dom.supFill.style.transform = `scaleX(${scale.toFixed(3)})`;
     }
     if (fzLeft <= 0 && !promoPaused) {
       const outcome = resolveSupremeFreezeEnd(S, now);
@@ -205,13 +245,7 @@ function tick(): void {
         );
         sfx('reprieve', app.OPT.uiSfx);
         toast(`Royal Reprieve! ${app.P[lr.c]}'s King escaped to ${sqn(lr.to).toUpperCase()}!`);
-        const shell = $('board-shell');
-        if (shell && app.OPT.anim !== 'off') {
-          shell.animate(
-            [{ boxShadow: '0 0 0 17px #f3cd63, 0 0 70px 18px #f3cd63aa', offset: 0 }],
-            { duration: 760 }
-          );
-        }
+        flashBoard('#f3cd63', 680);
         render();
       } else if (outcome === 'unfrozen') {
         sfx('rdy', app.OPT.uiSfx);
@@ -264,10 +298,10 @@ function tick(): void {
     if (l <= 0 && !app.RD[c]) {
       app.RD[c] = 1;
       const cardEl = cardElFor(c);
-      if (cardEl && app.OPT.anim !== 'off') {
+      if (cardEl && app.OPT.anim === 'full' && !document.body.classList.contains('perf-lite')) {
         cardEl.animate(
-          [{ boxShadow: '0 0 0 0 #4dc76d' }, { boxShadow: '0 0 0 10px #4dc76d00' }],
-          { duration: 380 }
+          [{ transform: 'scale(1)' }, { transform: 'scale(1.016)', offset: 0.4 }, { transform: 'scale(1)' }],
+          { duration: 220, easing: 'ease-out' }
         );
       }
     }
@@ -298,12 +332,14 @@ function tick(): void {
   }
 
   let recFinished = false;
-  const recKeys = Object.keys(S.rec);
-  for (let idx = 0; idx < recKeys.length; idx++) {
-    const sq = Number(recKeys[idx]);
+  let hasAnyRec = false;
+  for (const k in S.rec) {
+    hasAnyRec = true;
+    const sq = Number(k);
     const left = S.rec[sq] - now;
     if (left <= 0) {
       delete S.rec[sq];
+      recDashCache.delete(sq);
       recFinished = true;
       sfx('recEnd', app.OPT.uiSfx);
       const sqEl = getSquareEl(sq);
@@ -318,7 +354,11 @@ function tick(): void {
       if (entry?.fg) {
         const dash = 251.2;
         const pct = Math.max(0, Math.min(1, left / S.rcd));
-        entry.fg.setAttribute('stroke-dashoffset', (dash * (1 - pct)).toFixed(1));
+        const offStr = (Math.round(dash * (1 - pct) * 2) / 2).toFixed(1);
+        if (recDashCache.get(sq) !== offStr) {
+          recDashCache.set(sq, offStr);
+          entry.fg.setAttribute('stroke-dashoffset', offStr);
+        }
       }
       if (entry?.rt) {
         const nextTxt = (left / 1000).toFixed(1) + 's';
@@ -329,7 +369,7 @@ function tick(): void {
   if (recFinished) render();
 
   // Pause rAF automatically once a match is over and all recovery animations have settled
-  if (S.status === 'over' && Object.keys(S.rec).length === 0) {
+  if (S.status === 'over' && !hasAnyRec) {
     rafId = 0;
     return;
   }
@@ -756,6 +796,7 @@ function bindGlobalEvents(): void {
       else if (k === 'coords') app.OPT.coords = v === 'true';
       else if (k === 'orientation') app.OPT.orientation = v === 'white' ? 'white' : ('auto' as BoardOrientationPref);
       else if (k === 'highContrast') app.OPT.highContrast = v === 'true';
+      else if (k === 'focusMode') app.OPT.focusMode = v === 'true';
       applyVisualPrefs();
       saveSettings();
       sfx('settingChange', app.OPT.uiSfx);
@@ -802,6 +843,12 @@ function bindGlobalEvents(): void {
       saveSettings();
       sfx('settingChange', app.OPT.uiSfx);
       toast(nowOn ? 'Cozy Background Music: ON' : 'Background Music muted');
+    } else if (a === 'toggle-focus') {
+      app.OPT.focusMode = !app.OPT.focusMode;
+      applyVisualPrefs();
+      saveSettings();
+      sfx('tab', app.OPT.uiSfx);
+      toast(app.OPT.focusMode ? 'Focus Mode ON (Press Z to exit)' : 'Focus Mode OFF');
     } else if (a === 'daily-puzzle') {
       sfx('modalOpen', app.OPT.uiSfx);
       void openDailyPuzzle();
@@ -1077,6 +1124,17 @@ function bindGlobalEvents(): void {
       app.FLIP = !app.FLIP;
       sfx('ui', app.OPT.uiSfx);
       render();
+    } else if (
+      (e.key === 'z' || e.key === 'Z') &&
+      app.S &&
+      mEl?.hidden &&
+      (document.activeElement?.tagName ?? '') !== 'INPUT'
+    ) {
+      app.OPT.focusMode = !app.OPT.focusMode;
+      applyVisualPrefs();
+      saveSettings();
+      sfx('tab', app.OPT.uiSfx);
+      toast(app.OPT.focusMode ? 'Focus Mode ON (Press Z to exit)' : 'Focus Mode OFF');
     }
   });
 }

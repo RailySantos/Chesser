@@ -230,10 +230,12 @@
         <span class="status-pill" id="match-status">In Play — No Turns</span>
         <span class="net-pill" id="match-net-pill" hidden aria-live="polite"></span>
         <span class="mode-badge" id="mode-badge">Local 2P</span>
+        <button type="button" class="ghost-btn sm focus-pill-btn" id="btn-focus" data-a="toggle-focus" aria-pressed="false" title="Enter Focus Mode (Z)">Focus</button>
       </div>
       <div id="supreme-hud" class="supreme-hud" hidden aria-live="assertive"></div>
       <div class="board-shell" id="board-shell">
         <div id="board" role="grid" aria-label="Chesser Real-Time Chessboard"></div>
+        <div id="board-flash" class="board-flash" aria-hidden="true"></div>
         <svg id="board-trail-overlay" class="trail-overlay" viewBox="0 0 800 800" aria-hidden="true"></svg>
         <svg id="board-overlay" viewBox="0 0 800 800" aria-hidden="true"></svg>
         <div id="combo-fx" class="combo-fx" aria-live="polite"></div>

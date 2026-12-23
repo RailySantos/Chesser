@@ -139,6 +139,30 @@ export function applyVisualPrefs(): void {
   document.body.classList.toggle('custom-cursor', !!app.OPT.cursor);
   document.body.classList.toggle('hide-coords', app.OPT.coords === false);
   document.body.classList.toggle('high-contrast', !!app.OPT.highContrast);
+  document.body.classList.toggle('focus-mode', !!app.OPT.focusMode);
+  const fBtn = $('btn-focus');
+  if (fBtn) {
+    fBtn.classList.toggle('on', !!app.OPT.focusMode);
+    fBtn.setAttribute('aria-pressed', String(!!app.OPT.focusMode));
+    fBtn.textContent = app.OPT.focusMode ? 'Exit Focus' : 'Focus';
+    fBtn.title = app.OPT.focusMode ? 'Exit Focus Mode (Z)' : 'Enter Focus Mode (Z)';
+  }
+  const fAct = $('btn-focus-act');
+  if (fAct) {
+    fAct.classList.toggle('on', !!app.OPT.focusMode);
+    fAct.setAttribute('aria-pressed', String(!!app.OPT.focusMode));
+    const sp = fAct.querySelector('span');
+    if (sp) sp.textContent = app.OPT.focusMode ? 'Exit Focus' : 'Focus Mode';
+  }
+}
+
+export function setInMatchLayout(active: boolean): void {
+  document.documentElement.classList.toggle('in-match-lock', active);
+  document.body.classList.toggle('in-match', active);
+  document.body.classList.toggle('in-match-lock', active);
+  if (active) {
+    window.scrollTo(0, 0);
+  }
 }
 
 export function cardElFor(color: Color): HTMLElement | null {
