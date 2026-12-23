@@ -71,6 +71,7 @@ let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let pingTimer: ReturnType<typeof setInterval> | null = null;
 
 let activeRoomCode: string | null = null;
+let waitingRoomCode: string | null = null;
 let queuedOnline = false;
 let lastSeq = -1;
 let moveCounter = 0;
@@ -343,9 +344,20 @@ export function getActiveRoomCode(): string | null {
   return activeRoomCode;
 }
 
+export function getWaitingRoomCode(): string | null {
+  return waitingRoomCode;
+}
+
 export function clearActiveRoom(): void {
   activeRoomCode = null;
+  waitingRoomCode = null;
+  queuedOnline = false;
   lastSeq = -1;
+}
+
+export function leaveOnlineMatch(): void {
+  sendCancelOnline();
+  clearActiveRoom();
 }
 
 export function isQueuedOnline(): boolean {
@@ -380,6 +392,7 @@ function handleServerMessage(msg: ServerMsg): void {
     case 'room': {
       queuedOnline = false;
       activeRoomCode = msg.code;
+      waitingRoomCode = msg.code;
       lastSeq = -1;
       callbacks.onRoomCreated?.({
         code: msg.code,
@@ -392,20 +405,23 @@ function handleServerMessage(msg: ServerMsg): void {
 
     case 'state': {
       const incomingSeq = msg.seq;
+      const isFreshRestart = msg.status === 'play' && msg.hist.length === 0;
       if (
+        !isFreshRestart &&
         typeof incomingSeq === 'number' &&
         msg.room === activeRoomCode &&
         incomingSeq < lastSeq
       ) {
         return;
       }
-      if (msg.room !== activeRoomCode) {
+      if (msg.room !== activeRoomCode || isFreshRestart) {
         activeRoomCode = msg.room;
         lastSeq = typeof incomingSeq === 'number' ? incomingSeq : -1;
       } else if (typeof incomingSeq === 'number') {
         lastSeq = incomingSeq;
       }
       queuedOnline = false;
+      waitingRoomCode = null;
       callbacks.onState?.(msg);
       return;
     }
@@ -428,6 +444,8 @@ function handleServerMessage(msg: ServerMsg): void {
 
     case 'over': {
       queuedOnline = false;
+      waitingRoomCode = null;
+      lastSeq = -1;
       callbacks.onOver?.(msg);
       return;
     }
@@ -596,6 +614,7 @@ export function disconnectOnline(): void {
   reconnectAttempt = 0;
   clearTimers();
   activeRoomCode = null;
+  waitingRoomCode = null;
   queuedOnline = false;
   lastSeq = -1;
   resolveConnectedWaiters(false);
@@ -639,15 +658,16 @@ export function sendOnlineMove(
   from: number,
   to: number,
   promo?: PromoPiece
-): boolean {
+): string | null {
+  const clientMoveId = makeClientMoveId();
   const payload: Record<string, unknown> = {
     t: 'move',
     from,
     to,
-    clientMoveId: makeClientMoveId(),
+    clientMoveId,
   };
   if (promo) payload.promo = promo;
-  return sendRaw(payload);
+  return sendRaw(payload) ? clientMoveId : null;
 }
 
 export function sendMatchChat(text: string): boolean {

@@ -91,7 +91,8 @@ export function loadStorage(): void {
   app.P.b = app.player2Name || 'Player 2';
 }
 
-export function saveStorage(): void {
+/** Fast ~175-byte settings save (avoids serializing 20 full match replays on slider/toggle ticks). */
+export function saveSettings(): void {
   try {
     const settings: StoredSettingsPayload = {
       CD: app.CD,
@@ -104,8 +105,21 @@ export function saveStorage(): void {
       P2: app.player2Name,
     };
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+/** Saves player profile, stats, missions, and recent match replays. */
+export function saveProfile(): void {
+  try {
     localStorage.setItem(PROFILE_KEY, JSON.stringify(app.PROF));
   } catch {
     // Ignore storage quota or private-mode errors
   }
+}
+
+export function saveStorage(): void {
+  saveSettings();
+  saveProfile();
 }

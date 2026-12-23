@@ -470,7 +470,7 @@ async function main(): Promise<void> {
     r.S = fresh(now, r.cdMs, r.mode);
     r.status = 'play';
     r.rm = new Set();
-    r.seq = 1;
+    r.seq = (r.seq || 0) + 1;
     r.combos = freshCombos();
     r.atmo = 'calm';
     r.replayFrames = [createInitialReplayFrame(r.S)];
@@ -692,6 +692,37 @@ async function main(): Promise<void> {
         httpRate.set(ip, hits);
       }
 
+      if ((u.pathname === '/privacy' || u.pathname === '/terms') && req.method === 'GET') {
+        const isPrivacy = u.pathname === '/privacy';
+        const title = isPrivacy ? 'Privacy Policy — CHESSER' : 'Terms of Service — CHESSER';
+        const bodyHtml = isPrivacy
+          ? `<h1>CHESSER Privacy Policy</h1>
+             <p><b>CHESSER — Real-Time Battle Chess</b> respects your privacy and collects only the minimum data needed to run online multiplayer accounts.</p>
+             <h2>What We Collect</h2>
+             <ul>
+               <li><b>Google Sign-In (Optional):</b> When you sign in with Google, we request only <code>openid</code>, <code>email</code>, and <code>profile</code> to create and sync your Chesser player account. We never access Gmail, Drive, Contacts, or any other Google data.</li>
+               <li><b>Gameplay Data:</b> Your chosen Chesser username, avatar, Elo rating, match history, replays, friends list, and in-game direct messages.</li>
+             </ul>
+             <h2>How Your Data Is Used</h2>
+             <p>Your information is used solely to authenticate your session, match you with opponents, track ratings and leaderboards, and keep your profile synced across devices. We never sell or share your personal data with third parties.</p>
+             <h2>Contact &amp; Account Deletion</h2>
+             <p>To request account deletion or ask privacy questions, contact Colam at <a href="mailto:colamilkft@gmail.com">colamilkft@gmail.com</a>.</p>`
+          : `<h1>CHESSER Terms of Service</h1>
+             <p>Welcome to <b>CHESSER — Real-Time Battle Chess</b>. By playing Chesser online or signing in with an account, you agree to these simple community terms.</p>
+             <h2>Fair Play &amp; Conduct</h2>
+             <ul>
+               <li>Play fairly without bots, scripts, or exploits during online matches.</li>
+               <li>Keep usernames, in-game chat, and direct messages respectful.</li>
+             </ul>
+             <h2>Service Availability</h2>
+             <p>CHESSER is an independent community game provided "as is". Match ratings, leaderboards, and availability may be updated as the game evolves.</p>
+             <h2>Contact</h2>
+             <p>Questions or reports: <a href="mailto:colamilkft@gmail.com">colamilkft@gmail.com</a>.</p>`;
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>body{margin:0;padding:32px 16px;background:#3A2416;color:#24160E;font:16px/1.6 system-ui,-apple-system,sans-serif}.card{max-width:700px;margin:0 auto;background:#FAF7F1;border:4px solid #8A5D3B;border-radius:12px;padding:28px 30px;box-shadow:0 10px 30px #0006}h1{margin-top:0}h2{margin-top:22px;color:#4E734B}a{color:#3E5F3C;font-weight:700}.back{display:inline-block;margin-top:18px;padding:8px 14px;background:#4E734B;color:#FAF7F1;text-decoration:none;border-radius:8px}</style></head><body><div class="card">${bodyHtml}<a class="back" href="/">← Back to CHESSER</a></div></body></html>`);
+        return;
+      }
+
       if (u.pathname === '/health' && req.method === 'GET') {
         json(res, 200, {
           ok: 1,
@@ -744,7 +775,7 @@ async function main(): Promise<void> {
         return;
       }
 
-      if (u.pathname === '/api/guest' && req.method === 'PATCH') {
+      if ((u.pathname === '/api/guest' || u.pathname === '/api/profile') && req.method === 'PATCH') {
         const b = await readBody(req);
         const token = extractBearerToken(req) || b.token;
         const pid = await authenticate({ id: b.id, secret: b.secret, token });
@@ -764,6 +795,15 @@ async function main(): Promise<void> {
         if (!updated) {
           json(res, 404, { error: 'not found' });
           return;
+        }
+        // Keep any active room seat name/avatar in sync immediately
+        const activeR = roomOf(pid);
+        if (activeR) {
+          const seat = seatOf(activeR, pid);
+          if (seat) {
+            seat.name = updated.name;
+            seat.avatar = updated.avatar;
+          }
         }
         json(res, 200, pub(updated));
         return;
@@ -1039,9 +1079,10 @@ async function main(): Promise<void> {
       socks.set(pid, ws);
       out(ws, { t: 'hello', you: pub(p), isGuest: p.isGuest });
 
-      // Restore interrupted match session cleanly if player is in an active room
+      // Restore interrupted match session ONLY if player is in an actively playing room
+      // (Never push an already-finished 'over' match back onto the player's screen!)
       const r = roomOf(pid);
-      if (r) {
+      if (r && r.status === 'play') {
         const s = seatOf(r, pid);
         if (s) {
           s.ws = ws;
@@ -1057,6 +1098,8 @@ async function main(): Promise<void> {
         }
         const o = other(r, pid);
         if (o) out(o.ws, { t: 'opp', online: true });
+      } else if (r && r.status === 'over') {
+        byPlayer.delete(pid);
       }
       return;
     }
@@ -1074,6 +1117,7 @@ async function main(): Promise<void> {
         out(ws, { t: 'error', error: 'already in a room' });
         return;
       }
+      if (r && r.status === 'over') byPlayer.delete(id);
       matchQueue.remove(id);
       const room = await createWaitingRoom(id, {
         mode: normalizeGameMode(m.mode),
@@ -1091,6 +1135,7 @@ async function main(): Promise<void> {
         out(ws, { t: 'error', error: 'already in a room' });
         return;
       }
+      if (r && r.status === 'over') byPlayer.delete(id);
       const p = await db.getPlayer(id);
       if (!p) return;
       const mode = normalizeGameMode(m.mode);
@@ -1112,9 +1157,21 @@ async function main(): Promise<void> {
 
     if (m.t === 'cancel') {
       matchQueue.remove(id);
-      if (r && r.status === 'wait') {
-        rooms.delete(r.code);
-        byPlayer.delete(id);
+      if (r) {
+        if (r.status === 'wait') {
+          rooms.delete(r.code);
+          byPlayer.delete(id);
+        } else if (r.status === 'over') {
+          byPlayer.delete(id);
+          const stillAttached = r.seats.some((s) => byPlayer.get(s.id) === r.code);
+          if (!stillAttached) {
+            rooms.delete(r.code);
+            moveDedup.clearRoom(r.code);
+          }
+        } else if (r.status === 'play' && seat?.color) {
+          await finish(r, seat.color === 'w' ? 'b' : 'w', 'resign');
+          byPlayer.delete(id);
+        }
       }
       return;
     }
@@ -1126,6 +1183,7 @@ async function main(): Promise<void> {
         out(ws, { t: 'error', error: 'already in a room' });
         return;
       }
+      if (r && r.status === 'over') byPlayer.delete(id);
       if (!room || room.status !== 'wait' || room.seats[0].id === id) {
         out(ws, { t: 'error', error: 'room unavailable' });
         return;

@@ -2,7 +2,34 @@ import { pseudo } from '../shared/engine';
 import { MAT, VAL, type Color, type GameState, type PieceType } from '../shared/types';
 import type { BoardAnalysis, MaterialBalance } from './types';
 
+let cachedKey = '';
+let cachedAnalysis: BoardAnalysis | null = null;
+
+export function clearAnalysisCache(): void {
+  cachedKey = '';
+  cachedAnalysis = null;
+}
+
 export function analyzeBoard(S: GameState | null): BoardAnalysis {
+  if (!S) {
+    return {
+      atkBy: { w: new Set<number>(), b: new Set<number>() },
+      attacked: {},
+      defended: {},
+      hanging: {},
+      byCheaper: {},
+    };
+  }
+
+  let key = '';
+  for (let i = 0; i < 64; i++) {
+    key += S.b[i] || '.';
+    key += ',';
+  }
+  if (cachedAnalysis && key === cachedKey) {
+    return cachedAnalysis;
+  }
+
   const res: BoardAnalysis = {
     atkBy: { w: new Set<number>(), b: new Set<number>() },
     attacked: {},
@@ -10,7 +37,6 @@ export function analyzeBoard(S: GameState | null): BoardAnalysis {
     hanging: {},
     byCheaper: {},
   };
-  if (!S) return res;
 
   const minAtkVal: Record<Color, Int16Array> = {
     w: new Int16Array(64).fill(9999),
@@ -46,6 +72,8 @@ export function analyzeBoard(S: GameState | null): BoardAnalysis {
     }
   }
 
+  cachedKey = key;
+  cachedAnalysis = res;
   return res;
 }
 

@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { PlayerPublic } from '../shared/types';
 import {
   buildGoogleAuthUrl,
+  createOAuthStateToken,
   exchangeGoogleCodeAndVerify,
   findOrCreateGooglePlayer,
   isGoogleAuthConfigured,
@@ -11,6 +12,7 @@ import {
   revokePersistentSession,
   sanitizeName,
   upgradeGuestToGoogle,
+  verifyOAuthStateToken,
 } from './auth';
 import type { Db, DirectMessage, FriendInvite, PlayerRecord } from './db';
 import { normalizeCooldown, normalizeGameMode, type GameMode } from './matchmaking';
@@ -141,12 +143,7 @@ export async function handleSocialAndAuthRoutes(
       }
     }
 
-    const state = randomHex(16);
-    oauthStates.set(state, {
-      upgradeGuestId,
-      expiresAt: now + OAUTH_STATE_TTL_MS,
-    });
-
+    const state = createOAuthStateToken(upgradeGuestId);
     const url = buildGoogleAuthUrl(state);
     redirect(res, url);
     return true;
@@ -163,10 +160,7 @@ export async function handleSocialAndAuthRoutes(
 
     const state = u.searchParams.get('state') || '';
     const code = u.searchParams.get('code') || '';
-    sweepOAuthStates(Date.now());
-
-    const stored = oauthStates.get(state);
-    oauthStates.delete(state);
+    const stored = verifyOAuthStateToken(state);
     if (!stored || !code) {
       redirect(res, `${base}/#auth_error=invalid_state`);
       return true;

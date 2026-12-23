@@ -7,18 +7,137 @@ import {
   type MatchReplayRecord,
   type ReplayEventTag,
 } from '../shared/replay';
-import { NM, type Color, type PromoPiece } from '../shared/types';
+import { NM, type Color, type GameState, type PromoPiece } from '../shared/types';
 import { aiPick } from './ai';
+import type { AiWorkerRequest, AiWorkerResponse } from './ai.worker';
 import { calcMaterial } from './analysis';
 import { AU, playComboSfx, sfx } from './audio';
 import { recordMatchMissions } from './missions';
-import { closePromoPicker, openPromoPicker, showMatchSummary, showOnlineMatchSummary, updateMenuProfilePill } from './modals';
-import { sendOnlineMove, type OverMsg, type StateMsg } from './net';
+import {
+  closePromoPicker,
+  openPromoPicker,
+  showMatchSummary,
+  showOnlineMatchSummary,
+  updateMenuProfilePill,
+} from './modals';
+import { leaveOnlineMatch, sendOnlineMove, type OverMsg, type StateMsg } from './net';
 import { resetMatchChat } from './online-ui';
 import { MAX_PREMOVES, projectQueue } from './premove';
-import { fxMove, render, showComboCallout } from './render';
+import {
+  fxMove,
+  getSquareEl,
+  render,
+  renderSelectionOnly,
+  resetRenderCaches,
+  showComboCallout,
+} from './render';
 import { app, $, canInteractSide, cardElFor, say } from './state';
 import { saveStorage } from './storage';
+
+/* ============================================================================
+   ON-DEMAND GAME LOOP HOOK (0% IDLE CPU ON MAIN MENU)
+   ============================================================================ */
+let gameLoopHook: ((running: boolean) => void) | null = null;
+
+export function setGameLoopHook(fn: (running: boolean) => void): void {
+  gameLoopHook = fn;
+}
+
+/* ============================================================================
+   OFF-MAIN-THREAD AI WEB WORKER RUNNER (0ms UI BLOCKING ON MEDIUM / HARD)
+   ============================================================================ */
+let aiWorker: Worker | null = null;
+let aiWorkerBroken = false;
+let aiReqSeq = 0;
+let aiBusy = false;
+
+function getAiWorker(): Worker | null {
+  if (aiWorkerBroken || typeof Worker === 'undefined') return null;
+  if (aiWorker) return aiWorker;
+  try {
+    const w = new Worker(new URL('./ai.worker.ts', import.meta.url), { type: 'module' });
+    w.onmessage = (e: MessageEvent<AiWorkerResponse>) => {
+      const { reqId, move } = e.data;
+      if (reqId !== aiReqSeq) return;
+      aiBusy = false;
+      const S = app.S;
+      const m = $('m');
+      if (!move || !S || S.status !== 'play' || app.MODE.online || !app.MODE.ai || (m && !m.hidden)) {
+        return;
+      }
+      execMove(app.MODE.ai, move[0], move[1], 'Q', false);
+    };
+    w.onerror = () => {
+      aiWorkerBroken = true;
+      aiBusy = false;
+      try {
+        w.terminate();
+      } catch {
+        // ignore
+      }
+      aiWorker = null;
+    };
+    aiWorker = w;
+    return w;
+  } catch {
+    aiWorkerBroken = true;
+    return null;
+  }
+}
+
+/* ============================================================================
+   OPTIMISTIC ONLINE MOVE PREDICTION + SAFE AUTHORITATIVE ROLLBACK
+   ============================================================================ */
+interface OptimisticBackup {
+  b: GameState['b'];
+  rights: GameState['rights'];
+  ep: GameState['ep'];
+  ready: Record<Color, number>;
+  rec: Record<number, number>;
+  cap: GameState['cap'];
+  histLen: number;
+  check: Record<Color, boolean>;
+  checks: Record<Color, number>;
+  last: number[];
+  status: GameState['status'];
+  winner: GameState['winner'];
+  why: GameState['why'];
+}
+
+interface OptimisticPending {
+  moveId: string;
+  c: Color;
+  from: number;
+  to: number;
+  backup: OptimisticBackup;
+}
+
+let optimisticPending: OptimisticPending | null = null;
+
+export function rollbackOptimisticMove(clientMoveId?: string): void {
+  if (!optimisticPending || !app.S) return;
+  if (clientMoveId && optimisticPending.moveId !== clientMoveId) return;
+
+  const S = app.S;
+  const bk = optimisticPending.backup;
+  S.b = bk.b;
+  S.rights = bk.rights;
+  S.ep = bk.ep;
+  S.ready = bk.ready;
+  S.rec = bk.rec;
+  S.cap = bk.cap;
+  S.hist.length = bk.histLen;
+  S.check = bk.check;
+  S.checks = bk.checks;
+  S.last = bk.last;
+  S.status = bk.status;
+  S.winner = bk.winner;
+  S.why = bk.why;
+
+  optimisticPending = null;
+  app.AN = {};
+  render();
+}
 
 export function isPromoMove(c: Color, from: number, to: number): boolean {
   const p = app.S?.b[from];
@@ -75,14 +194,46 @@ export function execMove(
 ): boolean {
   const S = app.S;
   if (!S || S.status !== 'play') return false;
+
   if (app.MODE.online) {
     if (app.MODE.myColor !== c) return false;
     S.sel[c] = null;
-    const sent = sendOnlineMove(from, to, promo);
-    if (sent && wasPremove) sfx('premoveExec', app.OPT.uiSfx);
-    render();
-    return sent;
+    const moveId = sendOnlineMove(from, to, promo);
+    if (!moveId) return false;
+    if (wasPremove) sfx('premoveExec', app.OPT.uiSfx);
+
+    const now = performance.now();
+    const isFrozen =
+      !!S.supreme?.freeze && S.supreme.freeze.frozen === c && now < S.supreme.freeze.until;
+    if (!optimisticPending && !isFrozen && now >= S.ready[c] && (S.rec[from] || 0) <= now) {
+      const backup: OptimisticBackup = {
+        b: S.b.slice(),
+        rights: { ...S.rights },
+        ep: S.ep,
+        ready: { ...S.ready },
+        rec: { ...S.rec },
+        cap: { w: S.cap.w.slice(), b: S.cap.b.slice() },
+        histLen: S.hist.length,
+        check: { ...S.check },
+        checks: { ...S.checks },
+        last: S.last.slice(),
+        status: S.status,
+        winner: S.winner,
+        why: S.why,
+      };
+      const prevCheck = { ...S.check };
+      const res = tryMove(S, c, from, to, now, promo);
+      if (res.ok) {
+        optimisticPending = { moveId, c, from, to, backup };
+        fxMove(c, from, to, prevCheck, wasPremove);
+        render();
+        return true;
+      }
+    }
+    renderSelectionOnly();
+    return true;
   }
+
   const hadFreeze = !!S.supreme?.freeze;
   const c0: Record<Color, boolean> = { ...S.check };
   const now = performance.now();
@@ -107,7 +258,10 @@ export function execMove(
   const lastEntry = S.hist[S.hist.length - 1];
   const comboInfo = recordComboMove(app.COMBO, c, !!lastEntry?.cap, now, S.cd);
   const totalCaps = S.cap.w.length + S.cap.b.length;
-  const piecesLeft = S.b.filter((x) => x !== null).length;
+  let piecesLeft = 0;
+  for (let i = 0; i < 64; i++) {
+    if (S.b[i] !== null) piecesLeft++;
+  }
   const nextAtmo = evaluateAtmosphere(totalCaps, piecesLeft, app.ATMO);
   if (nextAtmo !== app.ATMO) {
     app.ATMO = nextAtmo;
@@ -215,6 +369,8 @@ export function aiStep(): void {
   const S = app.S;
   const m = $('m');
   if (!S || S.status !== 'play' || app.MODE.online || !app.MODE.ai || (m && !m.hidden)) return;
+  if (aiBusy) return;
+
   const c = app.MODE.ai;
   const now = performance.now();
   if (S.supreme?.freeze && S.supreme.freeze.frozen === c && now < S.supreme.freeze.until) {
@@ -234,22 +390,126 @@ export function aiStep(): void {
     if (now < app.AI.t) return;
   }
   app.AI.t = 0;
+
+  const worker = getAiWorker();
+  if (worker) {
+    aiBusy = true;
+    const reqId = ++aiReqSeq;
+    const req: AiWorkerRequest = {
+      reqId,
+      state: {
+        ...S,
+        b: S.b.slice(),
+        rights: { ...S.rights },
+        ready: { ...S.ready },
+        rec: { ...S.rec },
+        cap: { w: [], b: [] },
+        hist: [],
+        check: { ...S.check },
+        checks: { ...S.checks },
+        sel: { w: null, b: null },
+        selAt: { w: 0, b: 0 },
+        last: [],
+      },
+      color: c,
+      lv: app.MODE.lv,
+      mainNow: now,
+    };
+    worker.postMessage(req);
+    return;
+  }
+
   const mv = aiPick(S, c, app.MODE.lv);
   if (mv) execMove(c, mv[0], mv[1], 'Q', false);
 }
 
-export function startMatch(): void {
+let matchSessionId = 0;
+let pendingSummaryTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingSnapTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function cleanupMatchSession(opts?: { keepOnline?: boolean }): void {
+  matchSessionId += 1;
+  aiReqSeq += 1;
+  aiBusy = false;
+  optimisticPending = null;
+
+  if (pendingSummaryTimer !== null) {
+    clearTimeout(pendingSummaryTimer);
+    pendingSummaryTimer = null;
+  }
+  if (pendingSnapTimer !== null) {
+    clearTimeout(pendingSnapTimer);
+    pendingSnapTimer = null;
+  }
+  if (app.DR) {
+    clearDragHover(app.DR);
+    app.DR.g?.remove();
+    app.DR = null;
+  }
+  document.body.classList.remove('is-dragging');
+  document.querySelectorAll('.drag, .fly-cap').forEach((el) => el.remove());
+
   app.AN = {};
   app.RD = { w: 1, b: 1 };
   app.Q = { w: [], b: [] };
   app.AI.t = 0;
   app.MATCH_MIN_DIFF = 0;
   app.COMBO = freshCombos();
-  app.ATMO = 'calm';
-  document.body.dataset.atmo = 'calm';
+  closePromoPicker();
+  resetRenderCaches();
+
   const cfx = $('combo-fx');
   if (cfx) cfx.innerHTML = '';
-  closePromoPicker();
+  const bd = $('board');
+  if (bd) bd.innerHTML = '';
+  const ov = $('board-overlay');
+  if (ov) ov.innerHTML = '';
+  const hist = $('hist');
+  if (hist) hist.innerHTML = '';
+  const supHud = $('supreme-hud');
+  if (supHud) {
+    supHud.hidden = true;
+    supHud.innerHTML = '';
+  }
+  const shell = $('board-shell');
+  if (shell) shell.classList.remove('is-frozen');
+
+  if (!opts?.keepOnline) {
+    if (app.MODE.online || app.MODE.roomCode) {
+      leaveOnlineMatch();
+    }
+    app.MODE.online = false;
+    app.MODE.myColor = null;
+    app.MODE.roomCode = null;
+    app.MODE.oppAvatar = null;
+    app.MODE.oppRating = null;
+    app.MODE.oppOnline = true;
+    app.MODE.rematchOffered = false;
+    resetMatchChat();
+    const chatBox = $('online-chat-box');
+    if (chatBox) chatBox.hidden = true;
+  }
+}
+
+export function returnToMainMenu(): void {
+  cleanupMatchSession();
+  document.body.classList.remove('mode-supreme');
+  delete document.body.dataset.atmo;
+  app.ATMO = 'calm';
+  app.S = null;
+  gameLoopHook?.(false);
+  const game = $('game');
+  const menu = $('menu');
+  const m = $('m');
+  if (game) game.hidden = true;
+  if (menu) menu.hidden = false;
+  if (m) m.hidden = true;
+}
+
+export function startMatch(): void {
+  cleanupMatchSession();
+  app.ATMO = 'calm';
+  document.body.dataset.atmo = 'calm';
   app.MODE = {
     ai: app.SET.vs ? (app.SET.me === 'w' ? 'b' : 'w') : null,
     lv: app.SET.lv,
@@ -263,8 +523,6 @@ export function startMatch(): void {
     oppOnline: true,
     rematchOffered: false,
   };
-  const chatBox = $('online-chat-box');
-  if (chatBox) chatBox.hidden = true;
 
   const p1 = app.PROF.name || 'Player 1';
   const p2 = app.player2Name || 'Player 2';
@@ -296,12 +554,15 @@ export function startMatch(): void {
   if (m) m.hidden = true;
 
   render();
+  gameLoopHook?.(true);
   sfx('start', app.OPT.uiSfx);
 }
 
 export function finishLocalGame(): void {
   const S = app.S;
   if (!S) return;
+  aiReqSeq += 1;
+  aiBusy = false;
   app.Q = { w: [], b: [] };
   closePromoPicker();
   const dur = Math.max(1000, Math.round(performance.now() - S.t0));
@@ -363,7 +624,6 @@ export function finishLocalGame(): void {
     },
     ...(app.PROF.recent || []),
   ].slice(0, 30);
-  // Keep full replay frames on the 20 most recent matches to protect localStorage quota
   for (let i = 20; i < nextRecent.length; i++) {
     if (nextRecent[i].replay) delete nextRecent[i].replay;
   }
@@ -385,45 +645,58 @@ export function finishLocalGame(): void {
   saveStorage();
   updateMenuProfilePill();
 
-  setTimeout(
+  const finishedSession = matchSessionId;
+  if (pendingSummaryTimer !== null) clearTimeout(pendingSummaryTimer);
+  pendingSummaryTimer = setTimeout(
     () => {
+      pendingSummaryTimer = null;
+      if (finishedSession !== matchSessionId || !app.S || app.S.status !== 'over') return;
       sfx(res === 'L' ? 'loss' : 'end', app.OPT.uiSfx);
       showMatchSummary(dur);
     },
-    app.OPT.anim === 'off' ? 50 : 1000
+    app.OPT.anim === 'off' ? 50 : 720
   );
 }
 
 export function applyOnlineState(msg: StateMsg): void {
+  if (msg.status === 'over' && (!app.MODE.online || app.MODE.roomCode !== msg.room)) {
+    return;
+  }
+
   const now = performance.now();
+  const pendingOpt = optimisticPending;
+  optimisticPending = null;
+
   const isNewMatch =
     !app.MODE.online ||
     app.MODE.roomCode !== msg.room ||
     !app.S ||
-    msg.hist.length < app.S.hist.length;
+    (app.S.status === 'over' && msg.status === 'play') ||
+    (msg.hist.length === 0 && app.S.hist.length > 0 && !pendingOpt);
 
   const myColor: Color = msg.you || 'w';
   const oppColor: Color = myColor === 'w' ? 'b' : 'w';
   const oppInfo = msg.players[oppColor];
-  const prevCheck: Record<Color, boolean> = app.S ? { ...app.S.check } : { w: false, b: false };
-  const prevFreeze = !!app.S?.supreme?.freeze;
-  const prevRepAt = app.S?.supreme?.lastReprieve?.at ?? 0;
-  const prevComboCnt = msg.last ? app.COMBO[msg.last.c].count : 0;
+  const prevCheck: Record<Color, boolean> =
+    app.S && !isNewMatch ? { ...app.S.check } : { w: false, b: false };
+  const prevFreeze = !isNewMatch && !!app.S?.supreme?.freeze;
+  const prevRepAt = !isNewMatch ? (app.S?.supreme?.lastReprieve?.at ?? 0) : 0;
+  const prevComboCnt = !isNewMatch && msg.last ? app.COMBO[msg.last.c].count : 0;
 
   if (isNewMatch) {
-    app.AN = {};
-    app.RD = { w: 1, b: 1 };
-    app.Q = { w: [], b: [] };
-    app.AI.t = 0;
-    app.MATCH_MIN_DIFF = 0;
-    app.COMBO = freshCombos();
+    cleanupMatchSession({ keepOnline: true });
     app.ATMO = msg.atmo || 'calm';
-    closePromoPicker();
     resetMatchChat();
-    const cfx = $('combo-fx');
-    if (cfx) cfx.innerHTML = '';
     sfx('start', app.OPT.uiSfx);
   }
+
+  const matchedOptimistic =
+    !isNewMatch &&
+    !!pendingOpt &&
+    !!msg.last &&
+    msg.last.c === pendingOpt.c &&
+    msg.last.from === pendingOpt.from &&
+    msg.last.to === pendingOpt.to;
 
   app.MODE = {
     ai: null,
@@ -481,7 +754,13 @@ export function applyOnlineState(msg: StateMsg): void {
         }
       : null;
     nextS.supreme.lastReprieve = msg.lastReprieve
-      ? { ...msg.lastReprieve, at: msg.lastReprieve.at !== prevRepAt ? now : app.S?.supreme?.lastReprieve?.at || now }
+      ? {
+          ...msg.lastReprieve,
+          at:
+            msg.lastReprieve.at !== prevRepAt
+              ? now
+              : app.S?.supreme?.lastReprieve?.at || now,
+        }
       : null;
   }
 
@@ -499,7 +778,11 @@ export function applyOnlineState(msg: StateMsg): void {
     app.COMBO.w.best = msg.combos.w.best;
     app.COMBO.b.count = msg.combos.b.count;
     app.COMBO.b.best = msg.combos.b.best;
-    if (msg.last && msg.combos[msg.last.c].count >= 2 && msg.combos[msg.last.c].count > prevComboCnt) {
+    if (
+      msg.last &&
+      msg.combos[msg.last.c].count >= 2 &&
+      msg.combos[msg.last.c].count > prevComboCnt
+    ) {
       const ci = getComboInfo(msg.combos[msg.last.c].count);
       if (ci) {
         showComboCallout(msg.last.c, ci);
@@ -517,7 +800,7 @@ export function applyOnlineState(msg: StateMsg): void {
   if (isNewMatch && m) m.hidden = true;
   if (chatBox) chatBox.hidden = false;
 
-  if (msg.last) {
+  if (msg.last && !matchedOptimistic) {
     fxMove(msg.last.c, msg.last.from, msg.last.to, prevCheck, false);
   }
   if (!prevFreeze && nextS.supreme?.freeze) {
@@ -530,9 +813,11 @@ export function applyOnlineState(msg: StateMsg): void {
   }
 
   render();
+  gameLoopHook?.(true);
 }
 
 export function handleOnlineOver(msg: OverMsg): void {
+  optimisticPending = null;
   const S = app.S;
   const mySide: Color = app.MODE.myColor || 'w';
   const oppSide: Color = mySide === 'w' ? 'b' : 'w';
@@ -580,21 +865,43 @@ export function handleOnlineOver(msg: OverMsg): void {
   saveStorage();
   updateMenuProfilePill();
 
-  setTimeout(
+  const finishedSession = matchSessionId;
+  if (pendingSummaryTimer !== null) clearTimeout(pendingSummaryTimer);
+  pendingSummaryTimer = setTimeout(
     () => {
+      pendingSummaryTimer = null;
+      if (finishedSession !== matchSessionId || !app.MODE.online) return;
       sfx(res === 'L' ? 'loss' : 'end', app.OPT.uiSfx);
       showOnlineMatchSummary(msg);
     },
-    app.OPT.anim === 'off' ? 50 : 650
+    app.OPT.anim === 'off' ? 50 : 600
   );
 }
 
-function clearHoverClasses(): void {
-  document
-    .querySelectorAll('.sq.hover-legal,.sq.hover-cap,.sq.hover-premove,.sq.hover-invalid')
-    .forEach((el) => {
-      el.classList.remove('hover-legal', 'hover-cap', 'hover-premove', 'hover-invalid');
-    });
+/* ============================================================================
+   ZERO-LAYOUT-THRASH O(1) GPU DRAG-AND-DROP HELPERS
+   ============================================================================ */
+function clearDragHover(dr: { hoverEl?: HTMLElement | null; hoverCls?: string } | null): void {
+  if (dr?.hoverEl && dr.hoverCls) {
+    dr.hoverEl.classList.remove(dr.hoverCls);
+    dr.hoverEl = null;
+    dr.hoverCls = '';
+  }
+}
+
+function sqIndexFromPoint(rect: DOMRect, sqSize: number, x: number, y: number): number {
+  if (sqSize <= 0) return -1;
+  const col = Math.floor((x - rect.left) / sqSize);
+  const row = Math.floor((y - rect.top) / sqSize);
+  if (col < 0 || col > 7 || row < 0 || row > 7) return -1;
+  const vis = row * 8 + col;
+  return app.FLIP ? 63 - vis : vis;
+}
+
+function positionDragGhost(g: HTMLDivElement, x: number, y: number, touch: boolean): void {
+  g.style.transform = touch
+    ? `translate3d(${x}px,${y}px,0) translate(-50%,-88%) scale(1.22)`
+    : `translate3d(${x}px,${y}px,0) translate(-50%,-56%) scale(1.16)`;
 }
 
 export function clickSq(i: number): void {
@@ -604,7 +911,7 @@ export function clickSq(i: number): void {
   const now = performance.now();
   const p = S.b[i];
 
-  // 1. Check if clicking a legal destination for an already-selected piece (on real or projected board)
+  // 1. Check if clicking a legal destination for an already-selected piece
   const cands = (['w', 'b'] as const).filter((c) => {
     const sel = S.sel[c];
     if (sel === null) return false;
@@ -620,7 +927,7 @@ export function clickSq(i: number): void {
     }
   }
 
-  // 2. Selecting a piece on its PROJECTED position allows chaining multiple premoves!
+  // 2. Selecting a piece on its PROJECTED position allows chaining multiple premoves
   const projHit = (['w', 'b'] as const).find((c) => {
     if (!app.Q[c].length || !canInteractSide(c)) return false;
     const proj = projectQueue(S, c, app.Q[c]);
@@ -632,11 +939,11 @@ export function clickSq(i: number): void {
     S.sel[projHit] = was ? null : i;
     S.selAt[projHit] = now;
     sfx(was ? 'desel' : 'sel', app.OPT.uiSfx);
-    render();
+    renderSelectionOnly();
     return;
   }
 
-  // 3. Cancel a player's queued premove ONLY when clicking its own vacated origin (safe for Local 2P)
+  // 3. Cancel a player's queued premove ONLY when clicking its own vacated origin
   const qHit = (['w', 'b'] as const).find((c) => {
     const queue = app.Q[c];
     if (!queue.length || S.sel[c] !== null || !canInteractSide(c)) return false;
@@ -647,7 +954,7 @@ export function clickSq(i: number): void {
     return;
   }
 
-  // 4. Select or deselect a real piece
+  // 4. Select or deselect a real piece (instant zero-rebuild path!)
   if (p) {
     const q = p[0] as Color;
     if (!canInteractSide(q)) {
@@ -663,7 +970,7 @@ export function clickSq(i: number): void {
       sfx('deny', app.OPT.uiSfx);
       say(`${app.P[q]}: king in check — block, capture, or move the king`);
     }
-    render();
+    renderSelectionOnly();
     return;
   }
 
@@ -672,7 +979,7 @@ export function clickSq(i: number): void {
   if (S.sel[c] !== null) {
     S.sel[c] = null;
     sfx('desel', app.OPT.uiSfx);
-    render();
+    renderSelectionOnly();
   }
 }
 
@@ -683,7 +990,7 @@ export function bindBoardControls(): void {
   board.addEventListener('click', (e) => {
     const target = e.target as HTMLElement | null;
     const q = target?.closest<HTMLElement>('[data-i]');
-    if (q && performance.now() - app.DT > 90) {
+    if (q && performance.now() - app.DT > 60) {
       clickSq(Number(q.dataset.i));
     }
   });
@@ -692,12 +999,16 @@ export function bindBoardControls(): void {
     const S = app.S;
     if (!S) return;
     e.preventDefault();
+    let hadQueue = false;
     for (const c of ['w', 'b'] as const) {
-      if (app.Q[c].length) cancelPremove(c);
+      if (app.Q[c].length) {
+        hadQueue = true;
+        cancelPremove(c);
+      }
     }
     S.sel.w = null;
     S.sel.b = null;
-    render();
+    if (!hadQueue) renderSelectionOnly();
   });
 
   board.addEventListener('pointerdown', (e) => {
@@ -737,6 +1048,8 @@ export function bindBoardControls(): void {
       on: false,
       touch: e.pointerType === 'touch',
       lastSq: i,
+      hoverEl: null,
+      hoverCls: '',
     };
   });
 
@@ -748,7 +1061,7 @@ export function bindBoardControls(): void {
       if (!DR || !S || e.pointerId !== DR.id) return;
 
       if (!DR.on) {
-        if (Math.hypot(e.clientX - DR.x, e.clientY - DR.y) < 5) return;
+        if (Math.hypot(e.clientX - DR.x, e.clientY - DR.y) < 4) return;
         const dragSnap = app.Q[DR.c].length ? projectQueue(S, DR.c, app.Q[DR.c]).snap : S;
         const piece = dragSnap.b[DR.i];
         if (!piece || piece[0] !== DR.c) {
@@ -760,46 +1073,53 @@ export function bindBoardControls(): void {
         S.sel[DR.c] = DR.i;
         S.selAt[DR.c] = performance.now();
         sfx('pickup', app.OPT.uiSfx);
-        render();
+
+        // Cache board geometry ONCE at drag start (zero layout flushes during drag!)
+        const rect = board.getBoundingClientRect();
+        DR.rect = rect;
+        DR.sqSize = rect.width / 8;
+
+        renderSelectionOnly();
         document.body.classList.add('is-dragging');
-        const sqEl = $('board')?.querySelector<HTMLElement>(`[data-i="${DR.i}"]`);
+        const sqEl = getSquareEl(DR.i);
         if (sqEl) sqEl.classList.add('ds');
-        const w = (sqEl ? sqEl.getBoundingClientRect().width : 64) * 0.96;
+
+        const w = (DR.sqSize || 64) * 0.96;
         const ghost = document.createElement('div');
-        ghost.className = `drag p ${DR.c}${DR.touch ? ' touch-drag' : ''}`;
+        ghost.className = `drag p ${DR.c}`;
         ghost.style.width = `${w}px`;
         ghost.style.height = `${w}px`;
         ghost.innerHTML = `<svg class="pc" viewBox="0 0 100 100"><use href="#${piece[1] === 'B' ? 'B2' : piece[1]}"/></svg>`;
+        positionDragGhost(ghost, e.clientX, e.clientY, DR.touch);
         document.body.appendChild(ghost);
         DR.g = ghost;
         DR.legSet = new Map(legal(dragSnap, DR.i).map((m) => [m.to, m]));
       }
 
       if (DR.g) {
-        DR.g.style.left = `${e.clientX}px`;
-        DR.g.style.top = `${e.clientY}px`;
+        positionDragGhost(DR.g, e.clientX, e.clientY, DR.touch);
       }
 
-      const el = document.elementFromPoint(e.clientX, e.clientY);
-      const sq = el?.closest<HTMLElement>('[data-i]') ?? null;
-      const hi = sq ? Number(sq.dataset.i) : -1;
+      const hi =
+        DR.rect && DR.sqSize ? sqIndexFromPoint(DR.rect, DR.sqSize, e.clientX, e.clientY) : -1;
       if (hi !== DR.lastSq) {
-        clearHoverClasses();
+        clearDragHover(DR);
         DR.lastSq = hi;
-        if (sq && hi >= 0 && hi !== DR.i) {
+        const sq = hi >= 0 ? getSquareEl(hi) : null;
+        if (sq && hi !== DR.i) {
           const now = performance.now();
           const willPremove = now < S.ready[DR.c] || (S.rec[DR.i] || 0) > now;
+          let cls = 'hover-invalid';
           if (DR.legSet && DR.legSet.has(hi)) {
-            if (willPremove) sq.classList.add('hover-premove');
-            else if (S.b[hi]) sq.classList.add('hover-cap');
-            else sq.classList.add('hover-legal');
+            cls = willPremove ? 'hover-premove' : S.b[hi] ? 'hover-cap' : 'hover-legal';
             if (now - app.LAST_HOVER_SFX > 65) {
               app.LAST_HOVER_SFX = now;
               sfx('drag', app.OPT.uiSfx);
             }
-          } else {
-            sq.classList.add('hover-invalid');
           }
+          sq.classList.add(cls);
+          DR.hoverEl = sq;
+          DR.hoverCls = cls;
         }
       }
       e.preventDefault();
@@ -812,14 +1132,17 @@ export function bindBoardControls(): void {
     if (!d || e.pointerId !== d.id) return;
     app.DR = null;
     document.body.classList.remove('is-dragging');
-    clearHoverClasses();
+    clearDragHover(d);
     if (!d.on) return;
 
     app.DT = performance.now();
-    const el = !cancel ? document.elementFromPoint(e.clientX, e.clientY) : null;
-    const sq = el?.closest<HTMLElement>('[data-i]') ?? null;
-    const to = sq ? Number(sq.dataset.i) : -1;
+    const to =
+      !cancel && d.rect && d.sqSize
+        ? sqIndexFromPoint(d.rect, d.sqSize, e.clientX, e.clientY)
+        : -1;
     const S = app.S;
+    const origSq = getSquareEl(d.i);
+    if (origSq) origSq.classList.remove('ds');
 
     if (to >= 0 && to !== d.i && S && S.status === 'play' && d.legSet && d.legSet.has(to)) {
       d.g?.remove();
@@ -827,25 +1150,25 @@ export function bindBoardControls(): void {
       return;
     }
 
-    const origSq = $('board')?.querySelector<HTMLElement>(`[data-i="${d.i}"]`);
     if (d.g && origSq && app.OPT.anim !== 'off') {
       const r = origSq.getBoundingClientRect();
-      d.g.style.transition =
-        'left .16s cubic-bezier(.2,1.2,.4,1),top .16s cubic-bezier(.2,1.2,.4,1),transform .16s ease';
-      d.g.style.left = `${r.left + r.width / 2}px`;
-      d.g.style.top = `${r.top + r.height * 0.56}px`;
-      d.g.style.transform = 'translate(-50%,-56%) scale(1)';
+      const tx = r.left + r.width / 2;
+      const ty = r.top + r.height * 0.56;
+      d.g.style.transition = 'transform .14s cubic-bezier(.2,1.2,.4,1)';
+      d.g.style.transform = `translate3d(${tx}px,${ty}px,0) translate(-50%,-56%) scale(1)`;
       sfx(to >= 0 && to !== d.i ? 'returnSnap' : 'desel', app.OPT.uiSfx);
       if (S) S.sel[d.c] = null;
+      renderSelectionOnly();
       const ghost = d.g;
-      setTimeout(() => {
+      if (pendingSnapTimer !== null) clearTimeout(pendingSnapTimer);
+      pendingSnapTimer = setTimeout(() => {
+        pendingSnapTimer = null;
         ghost.remove();
-        render();
-      }, 165);
+      }, 145);
     } else {
       d.g?.remove();
       if (S) S.sel[d.c] = null;
-      render();
+      renderSelectionOnly();
     }
   };
 

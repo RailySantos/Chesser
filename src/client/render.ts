@@ -2,13 +2,143 @@ import { getAtmosphereInfo } from '../shared/atmosphere';
 import { getActiveCombo, type ComboInfo } from '../shared/combo';
 import { legal } from '../shared/engine';
 import { renderRankPillHtml } from '../shared/ranks';
-import { MAT, F, NM, type Color, type PieceType } from '../shared/types';
-import { analyzeBoard, calcMaterial } from './analysis';
+import { MAT, F, NM, type Color, type MoveHistoryEntry, type PieceType } from '../shared/types';
+import { analyzeBoard, calcMaterial, clearAnalysisCache } from './analysis';
 import { sfx } from './audio';
 import { avSvg, getAvatarDef, pc } from './data';
 import { projectQueue } from './premove';
 import { app, $, canInteractSide, cardElFor, escHtml } from './state';
 import type { MaterialBalance } from './types';
+
+/* ============================================================================
+   PERSISTENT BOARD DOM POOL & RENDER CACHES (ZERO FULL-BOARD REBUILDS)
+   ============================================================================ */
+let sqEls: HTMLDivElement[] = [];
+let sqInnerCache: string[] = [];
+let sqClassCache: string[] = [];
+let mountedFlip: boolean | null = null;
+let lastOverlayKey = '';
+let lastHistLen = -1;
+let lastHistFirstAt = -1;
+let lastMatKey = '';
+let lastStatsKey = '';
+let lastSupKey = '';
+let lastStatusKey = '';
+let lastModeBadgeKey = '';
+let lastAtmoKey = '';
+const lastCardKey: Record<Color, string> = { w: '', b: '' };
+
+// Fast cached DOM refs for the 60fps tick() loop (zero querySelector per frame!)
+export interface TickDomCache {
+  timer: HTMLElement | null;
+  stW: HTMLElement | null;
+  stB: HTMLElement | null;
+  barW: HTMLElement | null;
+  barB: HTMLElement | null;
+  cardTop: HTMLElement | null;
+  cardBot: HTMLElement | null;
+  supTime: HTMLElement | null;
+  supFill: HTMLElement | null;
+}
+
+const tickDom: TickDomCache = {
+  timer: null,
+  stW: null,
+  stB: null,
+  barW: null,
+  barB: null,
+  cardTop: null,
+  cardBot: null,
+  supTime: null,
+  supFill: null,
+};
+
+export interface RecDomEntry {
+  fg: SVGCircleElement | null;
+  rt: HTMLElement | null;
+}
+
+const recDomMap = new Map<number, RecDomEntry>();
+const pendingFxTimers = new Set<ReturnType<typeof setTimeout>>();
+
+function scheduleFx(fn: () => void, ms: number): void {
+  const id = setTimeout(() => {
+    pendingFxTimers.delete(id);
+    fn();
+  }, ms);
+  pendingFxTimers.add(id);
+}
+
+export function getSquareEl(i: number): HTMLDivElement | null {
+  return sqEls[i] ?? null;
+}
+
+export function getTickDomCache(): TickDomCache {
+  if (!tickDom.timer) tickDom.timer = $('match-timer');
+  if (!tickDom.cardTop) tickDom.cardTop = $('card-top');
+  if (!tickDom.cardBot) tickDom.cardBot = $('card-bot');
+  return tickDom;
+}
+
+export function getRecDomEntry(sq: number): RecDomEntry | undefined {
+  return recDomMap.get(sq);
+}
+
+let comboHideTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function resetRenderCaches(): void {
+  for (const id of pendingFxTimers) clearTimeout(id);
+  pendingFxTimers.clear();
+  if (comboHideTimer !== null) {
+    clearTimeout(comboHideTimer);
+    comboHideTimer = null;
+  }
+  sqEls = [];
+  sqInnerCache = [];
+  sqClassCache = [];
+  mountedFlip = null;
+  lastOverlayKey = '';
+  lastHistLen = -1;
+  lastHistFirstAt = -1;
+  lastMatKey = '';
+  lastStatsKey = '';
+  lastSupKey = '';
+  lastStatusKey = '';
+  lastModeBadgeKey = '';
+  lastAtmoKey = '';
+  lastCardKey.w = '';
+  lastCardKey.b = '';
+  recDomMap.clear();
+  tickDom.stW = null;
+  tickDom.stB = null;
+  tickDom.barW = null;
+  tickDom.barB = null;
+  tickDom.supTime = null;
+  tickDom.supFill = null;
+  clearAnalysisCache();
+}
+
+function ensureBoardDom(bd: HTMLElement): void {
+  if (sqEls.length === 64 && mountedFlip === app.FLIP && bd.childElementCount === 64) {
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  sqEls = new Array<HTMLDivElement>(64);
+  sqInnerCache = new Array<string>(64).fill('');
+  sqClassCache = new Array<string>(64).fill('');
+  recDomMap.clear();
+
+  for (let n = 0; n < 64; n++) {
+    const i = app.FLIP ? 63 - n : n;
+    const div = document.createElement('div');
+    div.dataset.i = String(i);
+    sqEls[i] = div;
+    frag.appendChild(div);
+  }
+  bd.textContent = '';
+  bd.appendChild(frag);
+  mountedFlip = app.FLIP;
+}
 
 export function sqCenter(i: number): [number, number] {
   const n = app.FLIP ? 63 - i : i;
@@ -21,6 +151,20 @@ export function renderPremoveOverlay(): void {
   const svg = $('board-overlay');
   const S = app.S;
   if (!svg || !S) return;
+
+  const qW = app.Q.w;
+  const qB = app.Q.b;
+  if (!qW.length && !qB.length) {
+    if (lastOverlayKey !== '') {
+      svg.innerHTML = '';
+      lastOverlayKey = '';
+    }
+    return;
+  }
+
+  const key = `${app.FLIP ? 1 : 0}|${qW.map((m) => `${m.from}-${m.to}`).join(',')}|${qB.map((m) => `${m.from}-${m.to}`).join(',')}`;
+  if (key === lastOverlayKey) return;
+  lastOverlayKey = key;
 
   let out =
     '<defs><marker id="pre-arrow" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4.8" markerHeight="4.8" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#68b8ff"/></marker></defs>';
@@ -50,6 +194,51 @@ export function renderPremoveOverlay(): void {
   svg.innerHTML = out;
 }
 
+/** Ultra-fast selection-only update: ZERO innerHTML, ZERO panel rebuilds, ZERO board analysis! */
+export function renderSelectionOnly(): void {
+  const S = app.S;
+  const bd = $('board');
+  if (!S || !bd || sqEls.length !== 64) {
+    render();
+    return;
+  }
+
+  const T: Record<number, number> = {};
+  if (app.OPT.legalInd && S.status === 'play') {
+    for (const c of ['w', 'b'] as const) {
+      const selSq = S.sel[c];
+      if (selSq !== null) {
+        const boardSnap = app.Q[c].length ? projectQueue(S, c, app.Q[c]).snap : S;
+        for (const m of legal(boardSnap, selSq)) {
+          T[m.to] = boardSnap.b[m.to] || (m.cap !== undefined && m.cap !== m.to) ? 2 : T[m.to] || 1;
+        }
+      }
+    }
+  }
+
+  for (let i = 0; i < 64; i++) {
+    const el = sqEls[i];
+    if (!el) continue;
+    const isSel = S.sel.w === i || S.sel.b === i;
+    const t = T[i] || 0;
+    const cl = el.classList;
+    const hadSel = cl.contains('sel');
+    const hadMv = cl.contains('mv');
+    const hadCp = cl.contains('cp');
+    const wantMv = t === 1;
+    const wantCp = t === 2;
+
+    if (hadSel !== isSel) cl.toggle('sel', isSel);
+    if (hadMv !== wantMv) cl.toggle('mv', wantMv);
+    if (hadCp !== wantCp) cl.toggle('cp', wantCp);
+    const wantLeg = wantMv || wantCp;
+    if (cl.contains('legal-target') !== wantLeg) cl.toggle('legal-target', wantLeg);
+    if (hadSel !== isSel || hadMv !== wantMv || hadCp !== wantCp) {
+      sqClassCache[i] = el.className;
+    }
+  }
+}
+
 export function fxMove(
   c: Color,
   from: number,
@@ -76,24 +265,26 @@ export function fxMove(
   }
 
   const animOn = app.OPT.anim !== 'off';
-  const L = animOn ? (h.cap ? 190 : 150) : 0;
+  const L = animOn ? (h.cap ? 155 : 120) : 0;
   const z = (fn: () => void, ms: number): void => {
-    setTimeout(fn, L + ms);
+    const wait = L + ms;
+    if (wait <= 0) fn();
+    else scheduleFx(fn, wait);
   };
 
   if (S.why === 'mate') {
     z(() => sfx('mate', app.OPT.uiSfx), 0);
   } else if (h.promo) {
     z(() => sfx('promo', app.OPT.uiSfx), 0);
-    if (nk) z(() => sfx('check', app.OPT.uiSfx), 340);
+    if (nk) z(() => sfx('check', app.OPT.uiSfx), 280);
   } else if (nk) {
     z(() => sfx('check', app.OPT.uiSfx), 0);
   } else {
     z(() => sfx(h.cap ? 'cap' : 'move', app.OPT.uiSfx), 0);
   }
 
-  if (h.cap) z(() => sfx('recStart', app.OPT.uiSfx), 240);
-  if (c0[c] && !S.check[c]) z(() => sfx('defend', app.OPT.uiSfx), 70);
+  if (h.cap) z(() => sfx('recStart', app.OPT.uiSfx), 200);
+  if (c0[c] && !S.check[c]) z(() => sfx('defend', app.OPT.uiSfx), 60);
 
   if (app.OPT.threatInd !== 'off' && S.status === 'play') {
     if (now - app.LAST_THREAT_SFX > 2200) {
@@ -107,15 +298,15 @@ export function fxMove(
         })
       ) {
         app.LAST_THREAT_SFX = now;
-        setTimeout(() => sfx('threat', app.OPT.uiSfx), 260);
+        scheduleFx(() => sfx('threat', app.OPT.uiSfx), 240);
       }
     }
   }
 
   const cardEl = cardElFor(c);
   if (cardEl && animOn) {
-    cardEl.animate([{ filter: 'brightness(1.45)' }, { filter: 'brightness(1)' }], {
-      duration: 240,
+    cardEl.animate([{ filter: 'brightness(1.25)' }, { filter: 'brightness(1)' }], {
+      duration: 200,
     });
   }
 }
@@ -124,24 +315,26 @@ export function playFx(): void {
   const now = performance.now();
   const bd = $('board');
   if (!bd) return;
-  const cs = bd.clientWidth / 8;
+  const keys = Object.keys(app.AN);
+  if (!keys.length) return;
 
   if (app.OPT.anim === 'off') {
     app.AN = {};
     return;
   }
 
+  const cs = bd.clientWidth / 8;
   const mult = app.OPT.anim === 'subtle' ? 0.65 : 1;
   const shell = $('board-shell');
 
-  for (const k of Object.keys(app.AN)) {
+  for (const k of keys) {
     const idx = Number(k);
     const e = app.AN[idx];
     if (!e) continue;
-    const el = bd.querySelector<HTMLElement>(`[data-i="${idx}"]`);
+    const el = sqEls[idx] ?? bd.querySelector<HTMLElement>(`[data-i="${idx}"]`);
     const age = now - e.t;
     const h = e.h;
-    const dur = (h.cap ? 270 : 215) * mult;
+    const dur = (h.cap ? 235 : 185) * mult;
 
     if (age > 900) {
       delete app.AN[idx];
@@ -156,18 +349,18 @@ export function playFx(): void {
       el.style.zIndex = '8';
       const an = p.animate(
         [
-          { transform: `translate(${dx}px,${dy}px) scale(1)` },
+          { transform: `translate3d(${dx}px,${dy}px,0) scale(1)` },
           {
-            transform: `translate(${dx * 0.45}px,${dy * 0.45 - cs * 0.24 * mult}px) scale(${1 + 0.18 * mult})`,
+            transform: `translate3d(${dx * 0.45}px,${dy * 0.45 - cs * 0.22 * mult}px,0) scale(${1 + 0.16 * mult})`,
             offset: 0.45,
           },
           {
             transform: h.cap
-              ? `translate(0,0) scale(${1 + 0.18 * mult},${1 - 0.22 * mult})`
-              : `translate(0,0) scale(${1 + 0.09 * mult},${1 - 0.1 * mult})`,
+              ? `translate3d(0,0,0) scale(${1 + 0.16 * mult},${1 - 0.18 * mult})`
+              : `translate3d(0,0,0) scale(${1 + 0.08 * mult},${1 - 0.09 * mult})`,
             offset: 0.84,
           },
-          { transform: 'scale(1)' },
+          { transform: 'translate3d(0,0,0) scale(1)' },
         ],
         { duration: dur, easing: 'cubic-bezier(.25,.8,.35,1)' }
       );
@@ -191,11 +384,11 @@ export function playFx(): void {
         if (app.OPT.anim === 'full') {
           bd.animate(
             [
-              { transform: 'translate(2.5px,2px)' },
-              { transform: 'translate(-2.5px,-1.5px)' },
-              { transform: 'none' },
+              { transform: 'translate3d(2px,1.5px,0)' },
+              { transform: 'translate3d(-2px,-1.5px,0)' },
+              { transform: 'translate3d(0,0,0)' },
             ],
-            { duration: 150, delay: 140 }
+            { duration: 130, delay: 115 }
           );
         }
       }
@@ -204,27 +397,25 @@ export function playFx(): void {
       if (e.esc) x += '<i class="fx ring green"></i>';
       if (x) {
         el.insertAdjacentHTML('beforeend', x);
-        setTimeout(() => {
+        scheduleFx(() => {
           el.querySelectorAll('.fx,.pt').forEach((n) => n.remove());
-        }, 850);
+        }, 800);
       }
       if (e.chk && shell) {
         shell.animate(
           [{ boxShadow: '0 0 0 17px #e5484d,0 0 70px 16px #e5484daa', offset: 0 }],
-          { duration: 720 }
+          { duration: 680 }
         );
       }
       if (e.esc && shell) {
         shell.animate(
           [{ boxShadow: '0 0 0 17px #4dc76d,0 0 60px 12px #4dc76d99', offset: 0 }],
-          { duration: 620 }
+          { duration: 580 }
         );
       }
     }
   }
 }
-
-let comboHideTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function showComboCallout(c: Color, info: ComboInfo): void {
   const host = $('combo-fx');
@@ -239,6 +430,7 @@ export function showComboCallout(c: Color, info: ComboInfo): void {
   </div>`;
   if (comboHideTimer !== null) clearTimeout(comboHideTimer);
   comboHideTimer = setTimeout(() => {
+    comboHideTimer = null;
     const cur = $('combo-fx');
     if (cur) cur.innerHTML = '';
   }, 1850);
@@ -255,13 +447,18 @@ export function showComboCallout(c: Color, info: ComboInfo): void {
 export function renderPlayerCard(
   elId: string,
   c: Color,
-  mat: MaterialBalance
+  mat: MaterialBalance,
+  now: number
 ): void {
   const S = app.S;
   const el = $(elId);
   if (!S || !el) return;
 
-  const left = S.b.filter((x) => x && x[0] === c).length;
+  let left = 0;
+  for (let i = 0; i < 64; i++) {
+    const p = S.b[i];
+    if (p && p[0] === c) left++;
+  }
   const adv = c === 'w' ? mat.diff : -mat.diff;
   const isHumanMain = app.MODE.online
     ? app.MODE.myColor === c
@@ -284,18 +481,37 @@ export function renderPlayerCard(
         ? getAvatarDef(avId).name
         : 'Local Rival';
   const cardRating = isHumanMain ? app.PROF.rating : app.MODE.online ? app.MODE.oppRating : null;
-  const ratingBadge = cardRating
-    ? `${renderRankPillHtml(cardRating, true)} <span>★ ${cardRating}</span>`
-    : '';
   const queue = app.Q[c];
   const preText = queue.length
     ? `Queued (${queue.length}): ${sqnFrom(queue[0].from)}→${sqnFrom(queue[0].to)}${queue.length > 1 ? '…' : ''}`
     : '';
+  const activeCombo = getActiveCombo(app.COMBO, c, now, S.cd);
+  const matVal = c === 'w' ? mat.w : mat.b;
+  const capsKey = S.cap[c].join('');
 
-  const activeCombo = getActiveCombo(app.COMBO, c, performance.now(), S.cd);
+  const cardSig = `${elId}|${app.P[c]}|${avId}|${charTitle}|${cardRating ?? ''}|${adv}|${S.check[c] ? 1 : 0}|${left}|${matVal}|${capsKey}|${preText}|${activeCombo ? activeCombo.count : 0}`;
+  if (cardSig === lastCardKey[c]) return;
+  lastCardKey[c] = cardSig;
+
+  const ratingBadge = cardRating
+    ? `${renderRankPillHtml(cardRating, true)} <span>★ ${cardRating}</span>`
+    : '';
   const comboBadge = activeCombo
     ? `<span class="combo-pill tier-${activeCombo.tier}" style="--cb-c:${activeCombo.color}">${activeCombo.count}× ${escHtml(activeCombo.label)}</span>`
     : '';
+
+  // Compute immediate cooldown visual state so card redraws NEVER flash READY during cooldown!
+  const cdLeft = Math.max(0, S.ready[c] - now);
+  const isFrozenSide =
+    !!S.supreme?.freeze && S.supreme.freeze.frozen === c && now < S.supreme.freeze.until;
+  const stTxt = isFrozenSide
+    ? `FROZEN ${((S.supreme!.freeze!.until - now) / 1000).toFixed(1)}s`
+    : cdLeft > 0
+      ? `COOLDOWN ${(cdLeft / 1000).toFixed(1)}s`
+      : 'READY';
+  const stCls = isFrozenSide ? 'fz' : cdLeft > 0 ? 'cd' : 'rdy';
+  const barScale = isFrozenSide ? 1 : cdLeft > 0 ? Math.max(0, 1 - cdLeft / S.cd) : 1;
+  const barBg = isFrozenSide ? '#68c8ff' : cdLeft > 0 ? 'var(--cap)' : 'var(--ok)';
 
   el.innerHTML = `
     <div class="card-head">
@@ -312,12 +528,21 @@ export function renderPlayerCard(
       </div>
     </div>
     <div class="cd-row">
-      <span class="st" id="st-${c}">READY</span>
+      <span class="st ${stCls}" id="st-${c}">${stTxt}</span>
       <small id="pre-tag-${c}">${preText}</small>
     </div>
-    <div class="barw"><i id="bar-${c}"></i></div>
+    <div class="barw"><i id="bar-${c}" style="transform:scaleX(${barScale.toFixed(4)});background:${barBg}"></i></div>
     <div class="caps-tray">${renderCapturedTray(S.cap[c])}</div>
-    <div class="card-foot"><span>Captured: <b>${S.cap[c].length}</b></span><span>Pieces left: <b>${left}</b></span><span>Mat: <b>${c === 'w' ? mat.w : mat.b}</b></span></div>`;
+    <div class="card-foot"><span>Captured: <b>${S.cap[c].length}</b></span><span>Pieces left: <b>${left}</b></span><span>Mat: <b>${matVal}</b></span></div>`;
+
+  // Refresh direct refs for tick() immediately
+  if (c === 'w') {
+    tickDom.stW = $('st-w');
+    tickDom.barW = $('bar-w');
+  } else {
+    tickDom.stB = $('st-b');
+    tickDom.barB = $('bar-b');
+  }
 }
 
 const CAP_ORDER: readonly PieceType[] = ['Q', 'R', 'B', 'N', 'P'] as const;
@@ -353,8 +578,8 @@ function spawnFlyingCapture(
 
   const tx = dst.left + Math.min(dst.width - 14, Math.max(18, dst.width * 0.5)) - (src.left + src.width / 2);
   const ty = dst.top + dst.height / 2 - (src.top + src.height / 2);
-  const dur = app.OPT.anim === 'subtle' ? 210 : 320;
-  const arc = app.OPT.anim === 'subtle' ? -14 : -34;
+  const dur = app.OPT.anim === 'subtle' ? 200 : 290;
+  const arc = app.OPT.anim === 'subtle' ? -14 : -32;
 
   let cleaned = false;
   const cleanup = (): void => {
@@ -365,9 +590,9 @@ function spawnFlyingCapture(
 
   const anim = fly.animate(
     [
-      { transform: 'translate(0, 0) scale(1)', opacity: 1 },
-      { transform: `translate(${tx * 0.45}px, ${ty * 0.45 + arc}px) scale(0.92)`, opacity: 0.95, offset: 0.45 },
-      { transform: `translate(${tx}px, ${ty}px) scale(0.42)`, opacity: 0.15 },
+      { transform: 'translate3d(0, 0, 0) scale(1)', opacity: 1 },
+      { transform: `translate3d(${tx * 0.45}px, ${ty * 0.45 + arc}px, 0) scale(0.92)`, opacity: 0.95, offset: 0.45 },
+      { transform: `translate3d(${tx}px, ${ty}px, 0) scale(0.42)`, opacity: 0.15 },
     ],
     { duration: dur, easing: 'cubic-bezier(.22,.85,.35,1)', fill: 'forwards' }
   );
@@ -376,13 +601,13 @@ function spawnFlyingCapture(
     const curTray = cardElFor(capturer)?.querySelector<HTMLElement>('.caps-tray');
     curTray?.animate(
       [
-        { filter: 'brightness(1.4)', transform: 'scale(1.03)' },
+        { filter: 'brightness(1.3)', transform: 'scale(1.02)' },
         { filter: 'brightness(1)', transform: 'scale(1)' },
       ],
-      { duration: 190, easing: 'ease-out' }
+      { duration: 170, easing: 'ease-out' }
     );
   };
-  setTimeout(cleanup, dur + 80);
+  scheduleFx(cleanup, dur + 80);
 }
 
 function renderCapturedTray(caps: string[]): string {
@@ -417,6 +642,10 @@ function renderCapturedTray(caps: string[]): string {
 
 function sqnFrom(i: number): string {
   return (F[i & 7] + (8 - (i >> 3))).toUpperCase();
+}
+
+function formatHistItemHtml(x: MoveHistoryEntry, num: number): string {
+  return `<li class="${x.c}"><span>#${num}</span><b>${x.c === 'w' ? 'W' : 'B'}</b> ${NM[x.t]} ${x.from.toUpperCase()}→${x.to.toUpperCase()}${x.cap ? ' ×' + NM[x.cap] : ''}${x.promo ? ' =' + NM[x.promo] : ''}${x.castle ? ' (O-O' + (x.castle === 'Q' ? '-O' : '') + ')' : ''}<time>${(x.at / 1000).toFixed(1)}s</time></li>`;
 }
 
 export function render(): void {
@@ -458,90 +687,117 @@ export function render(): void {
   const ANL = app.OPT.threatInd !== 'off' ? analyzeBoard(S) : null;
   const mySide: Color | null = app.MODE.ai ? (app.MODE.ai === 'w' ? 'b' : 'w') : null;
 
-  let h = '';
-  for (let n = 0; n < 64; n++) {
-    const i = app.FLIP ? 63 - n : n;
-    const p = S.b[i];
-    const r = i >> 3;
-    const f = i & 7;
-    let k = `sq ${(r + f) % 2 ? 'd' : 'l'}`;
-    const isSel = S.sel.w === i || S.sel.b === i;
-    if (isSel) k += ' sel';
-    if (T[i]) k += T[i] === 2 ? ' cp legal-target' : ' mv legal-target';
-    if (p && p[1] === 'K' && S.check[p[0] as Color]) k += ' chk';
-    if (S.last.includes(i)) k += ' last';
-    const recLeft = (S.rec[i] || 0) - now;
-    if (recLeft > 0) k += ' rec';
-    if (S.why === 'mate' && p && p[1] === 'K' && S.check[p[0] as Color]) k += ' mate';
-    if (S.supreme?.freeze && S.supreme.freeze.frozen === p?.[0] && p[1] === 'K') {
-      k += ' frozen-king';
-    }
-    if (S.supreme?.lastReprieve && S.supreme.lastReprieve.to === i && now - S.supreme.lastReprieve.at < 1400) {
-      k += ' reprieve-king';
-    }
+  const bd = $('board');
+  if (bd) {
+    ensureBoardDom(bd);
 
-    const vacatedByW = projs.w.vacated.has(i);
-    const vacatedByB = projs.b.vacated.has(i);
-    const ghostW = projs.w.ghostAt.get(i);
-    const ghostB = projs.b.ghostAt.get(i);
-    const ghost = ghostW || ghostB;
-    if (vacatedByW || vacatedByB) k += ' qd-from';
-    if (ghost) k += ' qd-to';
+    for (let i = 0; i < 64; i++) {
+      const el = sqEls[i];
+      if (!el) continue;
 
-    const hasInteractPiece =
-      (p && canInteractSide(p[0] as Color)) ||
-      (ghostW && canInteractSide('w')) ||
-      (ghostB && canInteractSide('b'));
-    if (S.status === 'play' && (p || ghost)) {
-      k += hasInteractPiece ? ' can-grab' : ' no-grab';
-    }
-    if (S.status === 'play' && mySide && p && p[0] === mySide && now < S.ready[mySide]) {
-      k += ' side-cd';
-    }
-
-    let indHtml = '';
-    if (ANL && S.status === 'play') {
-      const enemy: Color | null = mySide ? (mySide === 'w' ? 'b' : 'w') : null;
-      if (app.OPT.threatInd === 'full' && enemy && ANL.atkBy[enemy].has(i) && !p) {
-        k += ' threat-sq';
+      const p = S.b[i];
+      const r = i >> 3;
+      const f = i & 7;
+      let k = `sq ${(r + f) % 2 ? 'd' : 'l'}`;
+      const isSel = S.sel.w === i || S.sel.b === i;
+      if (isSel) k += ' sel';
+      if (T[i]) k += T[i] === 2 ? ' cp legal-target' : ' mv legal-target';
+      if (p && p[1] === 'K' && S.check[p[0] as Color]) k += ' chk';
+      if (S.last.includes(i)) k += ' last';
+      const recLeft = (S.rec[i] || 0) - now;
+      if (recLeft > 0) k += ' rec';
+      if (S.why === 'mate' && p && p[1] === 'K' && S.check[p[0] as Color]) k += ' mate';
+      if (S.supreme?.freeze && S.supreme.freeze.frozen === p?.[0] && p[1] === 'K') {
+        k += ' frozen-king';
       }
-      if (p && (!mySide || p[0] === mySide)) {
-        if (ANL.hanging[i]) {
-          k += ' is-hanging';
-          indHtml += '<span class="ind-badge ind-hang" title="Hanging piece (attacked &amp; undefended)">!</span>';
-        } else if (ANL.byCheaper[i]) {
-          k += ' is-cheaper';
-          indHtml += '<span class="ind-badge ind-warn" title="Attacked by a lower-value piece">⚠</span>';
-        } else if (app.OPT.threatInd === 'full' && ANL.attacked[i] && p[1] !== 'K') {
-          indHtml += '<span class="ind-badge ind-atk" title="Under attack (defended)">⚔</span>';
+      if (S.supreme?.lastReprieve && S.supreme.lastReprieve.to === i && now - S.supreme.lastReprieve.at < 1400) {
+        k += ' reprieve-king';
+      }
+
+      const vacatedByW = projs.w.vacated.has(i);
+      const vacatedByB = projs.b.vacated.has(i);
+      const ghostW = projs.w.ghostAt.get(i);
+      const ghostB = projs.b.ghostAt.get(i);
+      const ghost = ghostW || ghostB;
+      if (vacatedByW || vacatedByB) k += ' qd-from';
+      if (ghost) k += ' qd-to';
+
+      const hasInteractPiece =
+        (p && canInteractSide(p[0] as Color)) ||
+        (ghostW && canInteractSide('w')) ||
+        (ghostB && canInteractSide('b'));
+      if (S.status === 'play' && (p || ghost)) {
+        k += hasInteractPiece ? ' can-grab' : ' no-grab';
+      }
+      if (S.status === 'play' && mySide && p && p[0] === mySide && now < S.ready[mySide]) {
+        k += ' side-cd';
+      }
+      if (app.DR?.on && app.DR.i === i) {
+        k += ' ds';
+      }
+
+      let indHtml = '';
+      if (ANL && S.status === 'play') {
+        const enemy: Color | null = mySide ? (mySide === 'w' ? 'b' : 'w') : null;
+        if (app.OPT.threatInd === 'full' && enemy && ANL.atkBy[enemy].has(i) && !p) {
+          k += ' threat-sq';
         }
-        if (app.OPT.threatInd === 'full' && ANL.defended[i] && p[1] !== 'K') {
-          indHtml += '<span class="ind-badge ind-def" title="Protected">🛡</span>';
+        if (p && (!mySide || p[0] === mySide)) {
+          if (ANL.hanging[i]) {
+            k += ' is-hanging';
+            indHtml += '<span class="ind-badge ind-hang" title="Hanging piece (attacked &amp; undefended)">!</span>';
+          } else if (ANL.byCheaper[i]) {
+            k += ' is-cheaper';
+            indHtml += '<span class="ind-badge ind-warn" title="Attacked by a lower-value piece">⚠</span>';
+          } else if (app.OPT.threatInd === 'full' && ANL.attacked[i] && p[1] !== 'K') {
+            indHtml += '<span class="ind-badge ind-atk" title="Under attack (defended)">⚔</span>';
+          }
+          if (app.OPT.threatInd === 'full' && ANL.defended[i] && p[1] !== 'K') {
+            indHtml += '<span class="ind-badge ind-def" title="Protected">🛡</span>';
+          }
         }
       }
+
+      let recHtml = '';
+      const hasRec = recLeft > 0;
+      if (hasRec) {
+        const pct = Math.max(0, Math.min(1, recLeft / S.rcd));
+        const dash = 251.2;
+        const off = dash * (1 - pct);
+        const secTxt = (recLeft / 1000).toFixed(1) + 's';
+        recHtml = `<svg class="rec-ring" data-rec="${i}" viewBox="0 0 100 100"><circle class="bg" cx="50" cy="50" r="40"/><circle class="fg" cx="50" cy="50" r="40" stroke-dasharray="${dash}" stroke-dashoffset="${off.toFixed(1)}"/></svg><span class="rec-time" data-rectime="${i}">${secTxt}</span>`;
+      }
+
+      const realCls = vacatedByW || vacatedByB ? ' vacated-piece' : '';
+      const realHtml = p ? `<span class="p ${p[0]}${realCls}">${pc(p[1] as PieceType)}</span>` : '';
+      const ghostHtml = ghost
+        ? `<span class="p ${ghost.piece[0]} pre-ghost">${pc(ghost.piece[1] as PieceType)}</span><span class="pre-num" title="Queued premove #${ghost.idx}">${ghost.idx}</span>`
+        : '';
+      const coordHtml = `${f === (app.FLIP ? 7 : 0) ? `<em class="rk">${8 - r}</em>` : ''}${r === (app.FLIP ? 0 : 7) ? `<em class="fl">${F[f]}</em>` : ''}`;
+
+      // Keep piece/content signature independent of ticking recRing stroke so recovering squares don't re-mount every render
+      const innerSig = `${realHtml}${ghostHtml}${hasRec ? 'REC' : ''}${indHtml}${coordHtml}`;
+      if (k !== sqClassCache[i]) {
+        el.className = k;
+        sqClassCache[i] = k;
+      }
+      if (innerSig !== sqInnerCache[i]) {
+        el.innerHTML = `${realHtml}${ghostHtml}${recHtml}${indHtml}${coordHtml}`;
+        sqInnerCache[i] = innerSig;
+        if (hasRec) {
+          recDomMap.set(i, {
+            fg: el.querySelector<SVGCircleElement>('circle.fg'),
+            rt: el.querySelector<HTMLElement>('.rec-time'),
+          });
+        } else {
+          recDomMap.delete(i);
+        }
+      } else if (!hasRec) {
+        recDomMap.delete(i);
+      }
     }
-
-    let recHtml = '';
-    if (recLeft > 0) {
-      const pct = Math.max(0, Math.min(1, recLeft / S.rcd));
-      const dash = 251.2;
-      const off = dash * (1 - pct);
-      const secTxt = (recLeft / 1000).toFixed(1) + 's';
-      recHtml = `<svg class="rec-ring" data-rec="${i}" viewBox="0 0 100 100"><circle class="bg" cx="50" cy="50" r="40"/><circle class="fg" cx="50" cy="50" r="40" stroke-dasharray="${dash}" stroke-dashoffset="${off.toFixed(1)}"/></svg><span class="rec-time" data-rectime="${i}">${secTxt}</span>`;
-    }
-
-    // Real piece dims subtly if its move is queued; projected ghost renders clearly at destination
-    const realCls = vacatedByW || vacatedByB ? ' vacated-piece' : '';
-    const realHtml = p ? `<span class="p ${p[0]}${realCls}">${pc(p[1] as PieceType)}</span>` : '';
-    const ghostHtml = ghost
-      ? `<span class="p ${ghost.piece[0]} pre-ghost">${pc(ghost.piece[1] as PieceType)}</span><span class="pre-num" title="Queued premove #${ghost.idx}">${ghost.idx}</span>`
-      : '';
-
-    h += `<div class="${k}" data-i="${i}">${realHtml}${ghostHtml}${recHtml}${indHtml}${f === (app.FLIP ? 7 : 0) ? `<em class="rk">${8 - r}</em>` : ''}${r === (app.FLIP ? 0 : 7) ? `<em class="fl">${F[f]}</em>` : ''}</div>`;
   }
 
-  const bd = $('board');
-  if (bd) bd.innerHTML = h;
   renderPremoveOverlay();
 
   const shell = $('board-shell');
@@ -550,124 +806,184 @@ export function render(): void {
   const supHud = $('supreme-hud');
   if (supHud) {
     if (fz && S.status === 'play') {
-      const fzLeft = Math.max(0, fz.until - now);
-      const pct = Math.max(0, Math.min(100, (fzLeft / fz.durMs) * 100));
-      supHud.hidden = false;
-      supHud.innerHTML = `<div class="sup-row"><span>❄ <b>CHECKMATE FREEZE</b> — ${escHtml(app.P[fz.attacker])} captures!</span><span class="sup-time">${(fzLeft / 1000).toFixed(1)}s</span></div><div class="sup-bar"><i class="sup-fill" style="width:${pct.toFixed(1)}%"></i></div>`;
+      const supKey = `fz|${fz.attacker}|${fz.until}`;
+      if (supKey !== lastSupKey) {
+        lastSupKey = supKey;
+        const fzLeft = Math.max(0, fz.until - now);
+        const pct = Math.max(0, Math.min(100, (fzLeft / fz.durMs) * 100));
+        supHud.hidden = false;
+        supHud.innerHTML = `<div class="sup-row"><span>❄ <b>CHECKMATE FREEZE</b> — ${escHtml(app.P[fz.attacker])} captures!</span><span class="sup-time">${(fzLeft / 1000).toFixed(1)}s</span></div><div class="sup-bar"><i class="sup-fill" style="width:${pct.toFixed(1)}%"></i></div>`;
+        tickDom.supTime = supHud.querySelector('.sup-time');
+        tickDom.supFill = supHud.querySelector<HTMLElement>('.sup-fill');
+      }
     } else if (S.mode === 'supreme' && S.status === 'play') {
-      const wRem = S.b.filter((x) => x && x[0] === 'w' && x[1] !== 'K').length;
-      const bRem = S.b.filter((x) => x && x[0] === 'b' && x[1] !== 'K').length;
-      supHud.hidden = false;
-      supHud.innerHTML = `<div class="sup-row sup-idle"><span>★ <b>CHESSER SUPREME</b> — Eliminate all opposing pieces</span><span class="sup-rem">W: ${wRem} · B: ${bRem} left</span></div>`;
-    } else {
+      let wRem = 0;
+      let bRem = 0;
+      for (let i = 0; i < 64; i++) {
+        const x = S.b[i];
+        if (x && x[1] !== 'K') {
+          if (x[0] === 'w') wRem++;
+          else bRem++;
+        }
+      }
+      const supKey = `idle|${wRem}|${bRem}`;
+      if (supKey !== lastSupKey) {
+        lastSupKey = supKey;
+        supHud.hidden = false;
+        supHud.innerHTML = `<div class="sup-row sup-idle"><span>★ <b>CHESSER SUPREME</b> — Eliminate all opposing pieces</span><span class="sup-rem">W: ${wRem} · B: ${bRem} left</span></div>`;
+        tickDom.supTime = null;
+        tickDom.supFill = null;
+      }
+    } else if (lastSupKey !== 'off') {
+      lastSupKey = 'off';
       supHud.hidden = true;
       supHud.innerHTML = '';
+      tickDom.supTime = null;
+      tickDom.supFill = null;
     }
   }
 
   const mat = calcMaterial(S);
   const topColor: Color = app.FLIP ? 'w' : 'b';
   const botColor: Color = app.FLIP ? 'b' : 'w';
-  renderPlayerCard('card-top', topColor, mat);
-  renderPlayerCard('card-bot', botColor, mat);
+  renderPlayerCard('card-top', topColor, mat, now);
+  renderPlayerCard('card-bot', botColor, mat, now);
 
-  const matPanel = $('mat-panel');
-  if (matPanel) {
-    const totMat = Math.max(1, mat.w + mat.b);
-    const wPct = Math.round((mat.w / totMat) * 100);
-    const leadCls = mat.diff === 0 ? 'even' : mat.diff > 0 ? 'w' : 'b';
-    const leadTxt =
-      mat.diff === 0 ? 'EVEN' : mat.diff > 0 ? `WHITE +${mat.diff}` : `BLACK +${-mat.diff}`;
-    matPanel.innerHTML = `<div class="mat-head"><h4>Material Balance</h4><span class="mat-lead ${leadCls}">${leadTxt}</span></div>
-      <div class="mat-bar"><div class="mat-w" style="width:${wPct}%"></div><div class="mat-b" style="width:${100 - wPct}%"></div><i class="mat-mid" aria-hidden="true"></i></div>
-      <div class="mat-nums"><span>White: <b>${mat.w}</b></span><span>Black: <b>${mat.b}</b></span></div>`;
+  const matKey = `${mat.w}|${mat.b}`;
+  if (matKey !== lastMatKey) {
+    lastMatKey = matKey;
+    const matPanel = $('mat-panel');
+    if (matPanel) {
+      const totMat = Math.max(1, mat.w + mat.b);
+      const wPct = Math.round((mat.w / totMat) * 100);
+      const leadCls = mat.diff === 0 ? 'even' : mat.diff > 0 ? 'w' : 'b';
+      const leadTxt =
+        mat.diff === 0 ? 'EVEN' : mat.diff > 0 ? `WHITE +${mat.diff}` : `BLACK +${-mat.diff}`;
+      matPanel.innerHTML = `<div class="mat-head"><h4>Material Balance</h4><span class="mat-lead ${leadCls}">${leadTxt}</span></div>
+        <div class="mat-bar"><div class="mat-w" style="width:${wPct}%"></div><div class="mat-b" style="width:${100 - wPct}%"></div><i class="mat-mid" aria-hidden="true"></i></div>
+        <div class="mat-nums"><span>White: <b>${mat.w}</b></span><span>Black: <b>${mat.b}</b></span></div>`;
+    }
   }
 
   const cks = (['w', 'b'] as const)
     .filter((c) => S.check[c])
     .map((c) => `${c === 'w' ? 'WHITE' : 'BLACK'} IN CHECK!`);
-  const stEl = $('match-status');
-  if (stEl) {
-    stEl.textContent =
-      S.status === 'over'
-        ? S.why === 'mate'
-          ? 'CHECKMATE!'
-          : S.why === 'elimination'
-            ? 'TOTAL ELIMINATION!'
-            : S.why === 'survival-ko'
-              ? 'SURVIVAL KNOCKOUT!'
-              : S.why === 'stalled-siege'
-                ? 'DRAW — STALLED SIEGE'
-                : S.why === 'resign'
-                  ? 'RESIGNATION'
-                  : S.why === 'king-captured'
-                    ? 'KING REMOVED!'
-                    : S.why === 'insufficient'
-                      ? 'DRAW — INSUFFICIENT'
-                      : S.why === 'repetition'
-                        ? 'DRAW — REPETITION'
-                        : S.why === 'fifty-move'
-                          ? 'DRAW — NO PROGRESS'
-                          : S.why === 'kings-removed'
-                            ? 'DRAW — KINGS REMOVED'
-                            : 'DRAW — STALEMATE'
-        : fz
-          ? `❄ ${fz.frozen === 'w' ? 'WHITE' : 'BLACK'} FROZEN`
-          : cks.join(' · ') || (S.mode === 'supreme' ? 'Survival — Capture All!' : 'In Play — No Turns');
-    stEl.className =
-      'status-pill' +
-      (fz && S.status === 'play'
-        ? ' is-freeze-pill'
-        : cks.length && S.status === 'play'
-          ? ' in-check'
-          : '');
+  const statusText =
+    S.status === 'over'
+      ? S.why === 'mate'
+        ? 'CHECKMATE!'
+        : S.why === 'elimination'
+          ? 'TOTAL ELIMINATION!'
+          : S.why === 'survival-ko'
+            ? 'SURVIVAL KNOCKOUT!'
+            : S.why === 'stalled-siege'
+              ? 'DRAW — STALLED SIEGE'
+              : S.why === 'resign'
+                ? 'RESIGNATION'
+                : S.why === 'king-captured'
+                  ? 'KING REMOVED!'
+                  : S.why === 'insufficient'
+                    ? 'DRAW — INSUFFICIENT'
+                    : S.why === 'repetition'
+                      ? 'DRAW — REPETITION'
+                      : S.why === 'fifty-move'
+                        ? 'DRAW — NO PROGRESS'
+                        : S.why === 'kings-removed'
+                          ? 'DRAW — KINGS REMOVED'
+                          : 'DRAW — STALEMATE'
+      : fz
+        ? `❄ ${fz.frozen === 'w' ? 'WHITE' : 'BLACK'} FROZEN`
+        : cks.join(' · ') || (S.mode === 'supreme' ? 'Survival — Capture All!' : 'In Play — No Turns');
+  const statusCls =
+    'status-pill' +
+    (fz && S.status === 'play'
+      ? ' is-freeze-pill'
+      : cks.length && S.status === 'play'
+        ? ' in-check'
+        : '');
+  const statusKey = `${statusText}|${statusCls}`;
+  if (statusKey !== lastStatusKey) {
+    lastStatusKey = statusKey;
+    const stEl = $('match-status');
+    if (stEl) {
+      stEl.textContent = statusText;
+      stEl.className = statusCls;
+    }
   }
 
-  const modeBadge = $('mode-badge');
-  if (modeBadge) {
-    const base = app.MODE.online
-      ? `ONLINE · ${app.MODE.ranked ? 'RANKED' : 'CASUAL'}`
-      : app.MODE.ai
-        ? `AI (${app.MODE.lv})`
-        : 'Local 2P';
-    modeBadge.textContent = S.mode === 'supreme' ? `★ SUPREME · ${base}` : base;
-    modeBadge.classList.toggle('supreme-badge', S.mode === 'supreme');
+  const modeBase = app.MODE.online
+    ? `ONLINE · ${app.MODE.ranked ? 'RANKED' : 'CASUAL'}`
+    : app.MODE.ai
+      ? `AI (${app.MODE.lv})`
+      : 'Local 2P';
+  const modeTxt = S.mode === 'supreme' ? `★ SUPREME · ${modeBase}` : modeBase;
+  if (modeTxt !== lastModeBadgeKey) {
+    lastModeBadgeKey = modeTxt;
+    const modeBadge = $('mode-badge');
+    if (modeBadge) {
+      modeBadge.textContent = modeTxt;
+      modeBadge.classList.toggle('supreme-badge', S.mode === 'supreme');
+    }
   }
 
-  const atmoPill = $('atmo-pill');
-  if (atmoPill) {
-    const ai = getAtmosphereInfo(app.ATMO);
-    const totalCaps = S.cap.w.length + S.cap.b.length;
-    atmoPill.textContent = `${ai.ico} ${ai.label}`;
-    atmoPill.className = `cl-pill atmo-pill atmo-${ai.phase}`;
-    atmoPill.title = ai.nextAt
-      ? `${ai.desc} (${totalCaps}/${ai.nextAt} captures to next phase)`
-      : ai.desc;
+  const totalCaps = S.cap.w.length + S.cap.b.length;
+  const atmoKey = `${app.ATMO}|${totalCaps}`;
+  if (atmoKey !== lastAtmoKey) {
+    lastAtmoKey = atmoKey;
+    const atmoPill = $('atmo-pill');
+    if (atmoPill) {
+      const ai = getAtmosphereInfo(app.ATMO);
+      atmoPill.textContent = `${ai.ico} ${ai.label}`;
+      atmoPill.className = `cl-pill atmo-pill atmo-${ai.phase}`;
+      atmoPill.title = ai.nextAt
+        ? `${ai.desc} (${totalCaps}/${ai.nextAt} captures to next phase)`
+        : ai.desc;
+    }
   }
 
-  const liveStats = $('live-stats');
-  if (liveStats) {
-    const recCount = Object.values(S.rec).filter((t) => t > now).length;
-    liveStats.innerHTML = `<h3>Match Statistics</h3>
-      <div class="stat-grid">
-        <div class="stat-cell"><small>Moves</small><b>${S.hist.length}</b></div>
-        <div class="stat-cell"><small>Captures (W/B)</small><b>${S.cap.w.length} / ${S.cap.b.length}</b></div>
-        <div class="stat-cell"><small>Checks (W/B)</small><b>${S.checks.w} / ${S.checks.b}</b></div>
-        <div class="stat-cell"><small>Recovering</small><b>${recCount} pc${recCount === 1 ? '' : 's'}</b></div>
-      </div>`;
+  let recCount = 0;
+  for (const k of Object.keys(S.rec)) {
+    if (S.rec[Number(k)] > now) recCount++;
+  }
+  const statsKey = `${S.hist.length}|${S.cap.w.length}|${S.cap.b.length}|${S.checks.w}|${S.checks.b}|${recCount}`;
+  if (statsKey !== lastStatsKey) {
+    lastStatsKey = statsKey;
+    const liveStats = $('live-stats');
+    if (liveStats) {
+      liveStats.innerHTML = `<h3>Match Statistics</h3>
+        <div class="stat-grid">
+          <div class="stat-cell"><small>Moves</small><b>${S.hist.length}</b></div>
+          <div class="stat-cell"><small>Captures (W/B)</small><b>${S.cap.w.length} / ${S.cap.b.length}</b></div>
+          <div class="stat-cell"><small>Checks (W/B)</small><b>${S.checks.w} / ${S.checks.b}</b></div>
+          <div class="stat-cell"><small>Recovering</small><b>${recCount} pc${recCount === 1 ? '' : 's'}</b></div>
+        </div>`;
+    }
   }
 
+  // Incremental Move History update (prepend 1 item on normal move instead of rebuilding whole list!)
   const histEl = $('hist');
   if (histEl) {
-    histEl.innerHTML =
-      S.hist
-        .slice()
-        .reverse()
-        .map(
-          (x, idx) =>
-            `<li class="${x.c}"><span>#${S.hist.length - idx}</span><b>${x.c === 'w' ? 'W' : 'B'}</b> ${NM[x.t]} ${x.from.toUpperCase()}→${x.to.toUpperCase()}${x.cap ? ' ×' + NM[x.cap] : ''}${x.promo ? ' =' + NM[x.promo] : ''}${x.castle ? ' (O-O' + (x.castle === 'Q' ? '-O' : '') + ')' : ''}<time>${(x.at / 1000).toFixed(1)}s</time></li>`
-        )
-        .join('') || '<li><small>No moves yet — either side may move first!</small></li>';
+    const firstAt = S.hist.length ? S.hist[0].at : -1;
+    if (S.hist.length === 0) {
+      if (lastHistLen !== 0) {
+        histEl.innerHTML = '<li><small>No moves yet — either side may move first!</small></li>';
+        lastHistLen = 0;
+        lastHistFirstAt = -1;
+      }
+    } else if (S.hist.length === lastHistLen + 1 && lastHistLen >= 0 && firstAt === lastHistFirstAt) {
+      if (lastHistLen === 0) histEl.innerHTML = '';
+      const latest = S.hist[S.hist.length - 1];
+      histEl.insertAdjacentHTML('afterbegin', formatHistItemHtml(latest, S.hist.length));
+      lastHistLen = S.hist.length;
+    } else if (S.hist.length !== lastHistLen || firstAt !== lastHistFirstAt) {
+      let out = '';
+      for (let idx = S.hist.length - 1; idx >= 0; idx--) {
+        out += formatHistItemHtml(S.hist[idx], idx + 1);
+      }
+      histEl.innerHTML = out;
+      lastHistLen = S.hist.length;
+      lastHistFirstAt = firstAt;
+    }
   }
 
   playFx();

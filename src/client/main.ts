@@ -12,12 +12,16 @@ import {
   execMove,
   finishLocalGame,
   handleOnlineOver,
+  returnToMainMenu,
+  rollbackOptimisticMove,
+  setGameLoopHook,
   startMatch,
 } from './controls';
 import { pc } from './data';
 import {
   closeModal,
   closePromoPicker,
+  getSupremeTarget,
   modal,
   openAbout,
   openHow,
@@ -28,37 +32,53 @@ import {
   openSetup,
   openStats,
   refreshLeaderboardBody,
+  setSettingsTab,
+  setSetupMode,
+  setSupremeTarget,
   shareMatchResult,
   updateMenuProfilePill,
+  type SettingsTab,
+  type SetupMode,
+  type SupremeTarget,
 } from './modals';
 import {
-  clearActiveRoom,
   connectOnline,
   consumeAuthHashFromUrl,
+  ensureServerIdentity,
   getAuthBody,
   getAuthHeaders,
   isGuestSession,
-  sendCancelOnline,
+  isOnlineConnected,
+  sendCreateRoom,
   sendJoinRoom,
   sendOnlineRematch,
   sendOnlineResign,
+  sendQueue,
   setOnlineCallbacks,
   type ConnStatus,
 } from './net';
 import {
   appendMatchChat,
   handleIncomingDm,
+  onlinePrefs,
   openAccountModal,
   openDmModal,
   openOnlineLobby,
   refreshOnlineLobbyIfOpen,
   sendFriendChallenge,
+  setOnlinePref,
   showIncomingInviteToast,
   type DmEntry,
 } from './online-ui';
-import { render } from './render';
+import {
+  getRecDomEntry,
+  getSquareEl,
+  getTickDomCache,
+  render,
+  renderSelectionOnly,
+} from './render';
 import { app, $, applyVisualPrefs, cardElFor, fmtTime, say, toast } from './state';
-import { loadStorage, saveStorage } from './storage';
+import { loadStorage, saveProfile, saveSettings } from './storage';
 import {
   openFriends,
   removeFriend,
@@ -87,166 +107,216 @@ import {
 import { getTutorialStep, runCooldownDemo } from './tutorial';
 import type { AnimMode, BoardTheme, Difficulty, PieceTheme, ThreatMode } from './types';
 
+/* ============================================================================
+   ON-DEMAND 60FPS GAME LOOP (0% IDLE CPU ON MAIN MENU, ZERO PER-FRAME QUERIES)
+   ============================================================================ */
+let rafId = 0;
+let lastAiPoll = 0;
+const lastBarScale: Record<Color, number> = { w: -1, b: -1 };
+const lastBarBg: Record<Color, string> = { w: '', b: '' };
+const lastCardState: Record<Color, string> = { w: '', b: '' };
+
+function resetTickState(): void {
+  lastBarScale.w = -1;
+  lastBarScale.b = -1;
+  lastBarBg.w = '';
+  lastBarBg.b = '';
+  lastCardState.w = '';
+  lastCardState.b = '';
+  lastAiPoll = 0;
+}
+
+export function stopGameLoop(): void {
+  if (rafId) {
+    cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
+  resetTickState();
+}
+
+export function ensureGameLoop(): void {
+  if (rafId || !app.S) return;
+  resetTickState();
+  rafId = requestAnimationFrame(tick);
+}
+
 function tick(): void {
   const S = app.S;
-  if (S) {
-    const now = performance.now();
-    // Pause premove auto-execution & timer display while a human pawn promotion picker is open
-    const promoPaused = app.PENDING_PROMO !== null;
+  if (!S) {
+    rafId = 0;
+    return;
+  }
 
-    if (S.status === 'play' && !app.MODE.online && S.mode === 'supreme' && S.supreme?.freeze) {
-      const fz = S.supreme.freeze;
-      const fzLeft = Math.max(0, fz.until - now);
-      const hud = $('supreme-hud');
-      if (hud) {
-        const pct = Math.max(0, Math.min(100, (fzLeft / fz.durMs) * 100));
-        const txtEl = hud.querySelector('.sup-time');
-        const fillEl = hud.querySelector<HTMLElement>('.sup-fill');
-        const nextSec = `${(fzLeft / 1000).toFixed(1)}s`;
-        if (txtEl && txtEl.textContent !== nextSec) txtEl.textContent = nextSec;
-        if (fillEl) fillEl.style.width = `${pct.toFixed(1)}%`;
-      }
-      if (fzLeft <= 0 && !promoPaused) {
-        const outcome = resolveSupremeFreezeEnd(S, now);
-        if (outcome === 'reprieve' && S.supreme.lastReprieve) {
-          const lr = S.supreme.lastReprieve;
-          app.REPLAY_FRAMES.push(
-            captureReplayFrame(S, {
-              step: app.REPLAY_FRAMES.length,
-              now,
-              kind: 'reprieve',
-              c: lr.c,
-              from: lr.from,
-              to: lr.to,
-              label: `✨ Royal Reprieve ${sqn(lr.from).toUpperCase()}→${sqn(lr.to).toUpperCase()}`,
-              atmo: app.ATMO,
-              eventTag: 'reprieve',
-              eventText: `✨ Royal Reprieve! ${app.P[lr.c]}'s King escaped to ${sqn(lr.to).toUpperCase()}`,
-            })
+  const now = performance.now();
+  const dom = getTickDomCache();
+  const promoPaused = app.PENDING_PROMO !== null;
+
+  // Drive AI inside the active match loop (throttled ~60ms, zero background setInterval on menus!)
+  if (S.status === 'play' && app.MODE.ai && !app.MODE.online && now - lastAiPoll >= 60) {
+    lastAiPoll = now;
+    aiStep();
+  }
+
+  if (S.status === 'play' && !app.MODE.online && S.mode === 'supreme' && S.supreme?.freeze) {
+    const fz = S.supreme.freeze;
+    const fzLeft = Math.max(0, fz.until - now);
+    if (dom.supTime) {
+      const nextSec = `${(fzLeft / 1000).toFixed(1)}s`;
+      if (dom.supTime.textContent !== nextSec) dom.supTime.textContent = nextSec;
+    }
+    if (dom.supFill) {
+      const pct = Math.max(0, Math.min(100, (fzLeft / fz.durMs) * 100));
+      dom.supFill.style.width = `${pct.toFixed(1)}%`;
+    }
+    if (fzLeft <= 0 && !promoPaused) {
+      const outcome = resolveSupremeFreezeEnd(S, now);
+      if (outcome === 'reprieve' && S.supreme.lastReprieve) {
+        const lr = S.supreme.lastReprieve;
+        app.REPLAY_FRAMES.push(
+          captureReplayFrame(S, {
+            step: app.REPLAY_FRAMES.length,
+            now,
+            kind: 'reprieve',
+            c: lr.c,
+            from: lr.from,
+            to: lr.to,
+            label: `✨ Royal Reprieve ${sqn(lr.from).toUpperCase()}→${sqn(lr.to).toUpperCase()}`,
+            atmo: app.ATMO,
+            eventTag: 'reprieve',
+            eventText: `✨ Royal Reprieve! ${app.P[lr.c]}'s King escaped to ${sqn(lr.to).toUpperCase()}`,
+          })
+        );
+        sfx('reprieve', app.OPT.uiSfx);
+        toast(`Royal Reprieve! ${app.P[lr.c]}'s King escaped to ${sqn(lr.to).toUpperCase()}!`);
+        const shell = $('board-shell');
+        if (shell && app.OPT.anim !== 'off') {
+          shell.animate(
+            [{ boxShadow: '0 0 0 17px #f3cd63, 0 0 70px 18px #f3cd63aa', offset: 0 }],
+            { duration: 760 }
           );
-          sfx('reprieve', app.OPT.uiSfx);
-          toast(`Royal Reprieve! ${app.P[lr.c]}'s King escaped to ${sqn(lr.to).toUpperCase()}!`);
-          const shell = $('board-shell');
-          if (shell && app.OPT.anim !== 'off') {
-            shell.animate(
-              [{ boxShadow: '0 0 0 17px #f3cd63, 0 0 70px 18px #f3cd63aa', offset: 0 }],
-              { duration: 760 }
-            );
-          }
-          render();
-        } else if (outcome === 'unfrozen') {
-          sfx('rdy', app.OPT.uiSfx);
-          toast(`Freeze ended — ${app.P[fz.frozen]} is back in the fight!`);
-          render();
-        } else if (outcome === 'ko' || outcome === 'stalled' || outcome === 'elimination') {
-          render();
-          finishLocalGame();
         }
+        render();
+      } else if (outcome === 'unfrozen') {
+        sfx('rdy', app.OPT.uiSfx);
+        toast(`Freeze ended — ${app.P[fz.frozen]} is back in the fight!`);
+        render();
+      } else if (outcome === 'ko' || outcome === 'stalled' || outcome === 'elimination') {
+        render();
+        finishLocalGame();
+      }
+    }
+  }
+
+  if (S.status === 'play' && !promoPaused && dom.timer) {
+    const ft = fmtTime(now - S.t0);
+    if (dom.timer.textContent !== ft) dom.timer.textContent = ft;
+  }
+
+  for (const c of ['w', 'b'] as const) {
+    const e = c === 'w' ? dom.stW : dom.stB;
+    const bar = c === 'w' ? dom.barW : dom.barB;
+    const l = Math.max(0, S.ready[c] - now);
+    const isFrozenSide =
+      !!S.supreme?.freeze && S.supreme.freeze.frozen === c && now < S.supreme.freeze.until;
+
+    if (e) {
+      const t = isFrozenSide
+        ? `FROZEN ${((S.supreme!.freeze!.until - now) / 1000).toFixed(1)}s`
+        : l > 0
+          ? `COOLDOWN ${(l / 1000).toFixed(1)}s`
+          : 'READY';
+      if (e.textContent !== t) e.textContent = t;
+      const nextCls = `st ${isFrozenSide ? 'fz' : l > 0 ? 'cd' : 'rdy'}`;
+      if (e.className !== nextCls) e.className = nextCls;
+    }
+
+    if (bar) {
+      const rawScale = isFrozenSide ? 1 : l > 0 ? Math.max(0, 1 - l / S.cd) : 1;
+      const quantized = Math.round(rawScale * 200) / 200;
+      if (quantized !== lastBarScale[c]) {
+        lastBarScale[c] = quantized;
+        bar.style.transform = `scaleX(${quantized})`;
+      }
+      const nextBg = isFrozenSide ? '#68c8ff' : l > 0 ? 'var(--cap)' : 'var(--ok)';
+      if (nextBg !== lastBarBg[c]) {
+        lastBarBg[c] = nextBg;
+        bar.style.background = nextBg;
       }
     }
 
-    if (S.status === 'play' && !promoPaused) {
-      const tEl = $('match-timer');
-      const ft = fmtTime(now - S.t0);
-      if (tEl && tEl.textContent !== ft) tEl.textContent = ft;
+    if (l <= 0 && !app.RD[c]) {
+      app.RD[c] = 1;
+      const cardEl = cardElFor(c);
+      if (cardEl && app.OPT.anim !== 'off') {
+        cardEl.animate(
+          [{ boxShadow: '0 0 0 0 #4dc76d' }, { boxShadow: '0 0 0 10px #4dc76d00' }],
+          { duration: 380 }
+        );
+      }
     }
+    if (l > 0) app.RD[c] = 0;
 
-    for (const c of ['w', 'b'] as const) {
-      const e = $(`st-${c}`);
-      const bar = $(`bar-${c}`);
-      const l = Math.max(0, S.ready[c] - now);
-
-      if (e) {
-        const isFrozenSide =
-          S.supreme?.freeze && S.supreme.freeze.frozen === c && now < S.supreme.freeze.until;
-        const t = isFrozenSide
-          ? `FROZEN ${((S.supreme!.freeze!.until - now) / 1000).toFixed(1)}s`
-          : l > 0
-            ? `COOLDOWN ${(l / 1000).toFixed(1)}s`
-            : 'READY';
-        if (e.textContent !== t) e.textContent = t;
-        e.className = `st ${isFrozenSide ? 'fz' : l > 0 ? 'cd' : 'rdy'}`;
-      }
-      if (bar) {
-        const isFrozenSide =
-          S.supreme?.freeze && S.supreme.freeze.frozen === c && now < S.supreme.freeze.until;
-        bar.style.width = isFrozenSide
-          ? '100%'
-          : `${l > 0 ? 100 * (1 - l / S.cd) : 100}%`;
-        bar.style.background = isFrozenSide ? '#68c8ff' : l > 0 ? 'var(--cap)' : 'var(--ok)';
-      }
-
-      if (l <= 0 && !app.RD[c]) {
-        app.RD[c] = 1;
-        const cardEl = cardElFor(c);
-        if (cardEl && app.OPT.anim !== 'off') {
-          cardEl.animate(
-            [{ boxShadow: '0 0 0 0 #4dc76d' }, { boxShadow: '0 0 0 10px #4dc76d00' }],
-            { duration: 420 }
-          );
-        }
-      }
-      if (l > 0) app.RD[c] = 0;
-
-      // Clear & crisp card state classes (cooling vs ready vs frozen)
-      const isFrozenNow =
-        !!S.supreme?.freeze && S.supreme.freeze.frozen === c && now < S.supreme.freeze.until;
+    const cardKey = `${S.status === 'play' ? 1 : 0}|${isFrozenSide ? 1 : 0}|${l > 0 ? 1 : 0}`;
+    if (cardKey !== lastCardState[c]) {
+      lastCardState[c] = cardKey;
       const stateCard = cardElFor(c);
       if (stateCard) {
-        stateCard.classList.toggle('card-cd', !isFrozenNow && l > 0 && S.status === 'play');
-        stateCard.classList.toggle('card-rdy', !isFrozenNow && l <= 0 && S.status === 'play');
-        stateCard.classList.toggle('is-frozen', isFrozenNow && S.status === 'play');
-      }
-
-      if (S.status === 'play' && !promoPaused && !isFrozenNow && l <= 0 && app.Q[c].length > 0) {
-        const next = app.Q[c][0];
-        if (next && (S.rec[next.from] || 0) <= now) {
-          app.Q[c].shift();
-          const ok = execMove(c, next.from, next.to, next.promo || 'Q', true);
-          // If the head premove became illegal on the updated board, cancel all dependent premoves!
-          if (!ok && app.Q[c].length > 0) {
-            app.Q[c] = [];
-            render();
-          }
-        }
+        stateCard.classList.toggle('card-cd', !isFrozenSide && l > 0 && S.status === 'play');
+        stateCard.classList.toggle('card-rdy', !isFrozenSide && l <= 0 && S.status === 'play');
+        stateCard.classList.toggle('is-frozen', isFrozenSide && S.status === 'play');
       }
     }
 
-    let recFinished = false;
-    const board = $('board');
-    for (const k of Object.keys(S.rec)) {
-      const sq = Number(k);
-      const left = S.rec[sq] - now;
-      if (left <= 0) {
-        delete S.rec[sq];
-        recFinished = true;
-        sfx('recEnd', app.OPT.uiSfx);
-        const sqEl = board?.querySelector<HTMLElement>(`[data-i="${sq}"]`);
-        if (sqEl && app.OPT.anim !== 'off') {
-          sqEl.insertAdjacentHTML('beforeend', '<i class="fx ring blue"></i>');
-          setTimeout(() => {
-            sqEl.querySelectorAll('.fx.blue').forEach((n) => n.remove());
-          }, 600);
-        }
-      } else {
-        const ring = board?.querySelector<SVGCircleElement>(
-          `svg[data-rec="${sq}"] circle.fg`
-        );
-        if (ring) {
-          const dash = 251.2;
-          const pct = Math.max(0, Math.min(1, left / S.rcd));
-          ring.setAttribute('stroke-dashoffset', (dash * (1 - pct)).toFixed(1));
-        }
-        const rt = board?.querySelector<HTMLElement>(`[data-rectime="${sq}"]`);
-        if (rt) {
-          const nextTxt = (left / 1000).toFixed(1) + 's';
-          if (rt.textContent !== nextTxt) rt.textContent = nextTxt;
+    if (S.status === 'play' && !promoPaused && !isFrozenSide && l <= 0 && app.Q[c].length > 0) {
+      const next = app.Q[c][0];
+      if (next && (S.rec[next.from] || 0) <= now) {
+        app.Q[c].shift();
+        const ok = execMove(c, next.from, next.to, next.promo || 'Q', true);
+        if (!ok && app.Q[c].length > 0) {
+          app.Q[c] = [];
+          render();
         }
       }
     }
-    if (recFinished) render();
   }
-  requestAnimationFrame(tick);
+
+  let recFinished = false;
+  const recKeys = Object.keys(S.rec);
+  for (let idx = 0; idx < recKeys.length; idx++) {
+    const sq = Number(recKeys[idx]);
+    const left = S.rec[sq] - now;
+    if (left <= 0) {
+      delete S.rec[sq];
+      recFinished = true;
+      sfx('recEnd', app.OPT.uiSfx);
+      const sqEl = getSquareEl(sq);
+      if (sqEl && app.OPT.anim !== 'off') {
+        sqEl.insertAdjacentHTML('beforeend', '<i class="fx ring blue"></i>');
+        setTimeout(() => {
+          sqEl.querySelectorAll('.fx.blue').forEach((n) => n.remove());
+        }, 550);
+      }
+    } else {
+      const entry = getRecDomEntry(sq);
+      if (entry?.fg) {
+        const dash = 251.2;
+        const pct = Math.max(0, Math.min(1, left / S.rcd));
+        entry.fg.setAttribute('stroke-dashoffset', (dash * (1 - pct)).toFixed(1));
+      }
+      if (entry?.rt) {
+        const nextTxt = (left / 1000).toFixed(1) + 's';
+        if (entry.rt.textContent !== nextTxt) entry.rt.textContent = nextTxt;
+      }
+    }
+  }
+  if (recFinished) render();
+
+  // Pause rAF automatically once a match is over and all recovery animations have settled
+  if (S.status === 'over' && Object.keys(S.rec).length === 0) {
+    rafId = 0;
+    return;
+  }
+  rafId = requestAnimationFrame(tick);
 }
 
 function saveOpponentNameIfPresent(): void {
@@ -259,6 +329,88 @@ function saveOpponentNameIfPresent(): void {
   }
 }
 
+async function savePlayerProfile(
+  inputId: string,
+  statusId: string,
+  closeAfter: boolean
+): Promise<void> {
+  const nm = $<HTMLInputElement>(inputId);
+  const statusEl = $(statusId);
+  const setStatus = (msg: string, isErr = false): void => {
+    if (!statusEl) return;
+    statusEl.textContent = msg;
+    statusEl.classList.toggle('is-err', isErr);
+  };
+
+  if (nm) {
+    const cleaned = nm.value.trim().slice(0, 16);
+    if (!cleaned) {
+      setStatus('Please enter a username (1–16 characters).', true);
+      sfx('deny', app.OPT.uiSfx);
+      nm.focus();
+      return;
+    }
+    app.PROF.name = cleaned;
+    nm.value = cleaned;
+  }
+
+  if (app.MODE.ai === 'w') app.P.b = app.PROF.name;
+  else if (!app.MODE.online) app.P.w = app.PROF.name;
+  else if (app.MODE.myColor) app.P[app.MODE.myColor] = app.PROF.name;
+
+  saveProfile();
+  updateMenuProfilePill();
+  if (app.S) render();
+  setStatus('Saving...');
+
+  try {
+    if (!app.PROF.id) {
+      await ensureServerIdentity();
+    }
+    if (app.PROF.id) {
+      const resp = await fetch('/api/profile', {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({
+          ...getAuthBody(),
+          name: app.PROF.name,
+          avatar: app.PROF.avatar,
+          missionsJson: app.PROF.missions,
+        }),
+      });
+      if (!resp.ok) {
+        const errData = (await resp.json().catch(() => ({}))) as { error?: string };
+        setStatus(errData.error || 'Could not save to server.', true);
+        sfx('deny', app.OPT.uiSfx);
+        toast('Could not save username to server.');
+        return;
+      }
+      const data = (await resp.json().catch(() => ({}))) as { name?: string };
+      if (data.name) {
+        app.PROF.name = data.name;
+        if (nm) nm.value = data.name;
+        if (app.MODE.online && app.MODE.myColor) app.P[app.MODE.myColor] = data.name;
+        saveProfile();
+        updateMenuProfilePill();
+        if (app.S) render();
+      }
+      setStatus('Username saved!');
+      sfx('confirm', app.OPT.uiSfx);
+      toast('Username saved!');
+    } else {
+      setStatus('Saved locally (offline).');
+      sfx('confirm', app.OPT.uiSfx);
+      toast('Profile saved locally!');
+    }
+    if (closeAfter) closeModal();
+  } catch {
+    setStatus('Saved locally (server offline).');
+    sfx('confirm', app.OPT.uiSfx);
+    toast('Saved locally (offline).');
+    if (closeAfter) closeModal();
+  }
+}
+
 function bindGlobalEvents(): void {
   const m = $('m');
   m?.addEventListener('click', (e) => {
@@ -266,7 +418,7 @@ function bindGlobalEvents(): void {
     if (target?.id === 'm' && !app.PENDING_PROMO) {
       closeReplay();
       saveOpponentNameIfPresent();
-      saveStorage();
+      saveSettings();
       closeModal();
       if (app.S) render();
     }
@@ -289,6 +441,133 @@ function bindGlobalEvents(): void {
       closePromoPicker();
       if (m) m.hidden = true;
       execMove(c, from, to, promo, false);
+      return;
+    }
+
+    if (t.dataset.setupMode) {
+      setSetupMode(t.dataset.setupMode as SetupMode);
+      sfx('tab', app.OPT.uiSfx);
+      openSetup();
+      return;
+    }
+
+    if (t.dataset.setupOlMode) {
+      setOnlinePref('mode', t.dataset.setupOlMode as GameMode);
+      sfx('tab', app.OPT.uiSfx);
+      openSetup();
+      return;
+    }
+
+    if (t.dataset.setupOlRanked !== undefined) {
+      setOnlinePref('ranked', t.dataset.setupOlRanked === '1');
+      sfx('tab', app.OPT.uiSfx);
+      openSetup();
+      return;
+    }
+
+    if (t.dataset.setupOlCd) {
+      setOnlinePref('cdMs', Number(t.dataset.setupOlCd));
+      sfx('tab', app.OPT.uiSfx);
+      openSetup();
+      return;
+    }
+
+    if (t.dataset.setupSupTarget) {
+      setSupremeTarget(t.dataset.setupSupTarget as SupremeTarget);
+      sfx('tab', app.OPT.uiSfx);
+      openSetup();
+      return;
+    }
+
+    if (t.dataset.setupCd) {
+      const cdVal = Number(t.dataset.setupCd);
+      if (getSupremeTarget() === 'online') {
+        setOnlinePref('cdMs', cdVal);
+      } else {
+        app.CD = cdVal;
+        if (app.S) app.S.cd = cdVal;
+        saveSettings();
+      }
+      sfx('tab', app.OPT.uiSfx);
+      openSetup();
+      return;
+    }
+
+    if (t.dataset.setupLaunch) {
+      const launch = t.dataset.setupLaunch;
+      if (launch === 'online-find') {
+        void (async () => {
+          if (app.S && app.S.status === 'over') returnToMainMenu();
+          if (!isOnlineConnected()) {
+            const ok = await connectOnline();
+            if (!ok) {
+              toast('Could not connect to online server.');
+              return;
+            }
+          }
+          sendQueue(onlinePrefs.mode, onlinePrefs.cdMs, onlinePrefs.ranked);
+          openOnlineLobby({ queued: true });
+        })();
+        return;
+      }
+      if (launch === 'online-create') {
+        void (async () => {
+          if (app.S && app.S.status === 'over') returnToMainMenu();
+          if (!isOnlineConnected()) {
+            const ok = await connectOnline();
+            if (!ok) {
+              toast('Could not connect to online server.');
+              return;
+            }
+          }
+          sendCreateRoom(onlinePrefs.mode, onlinePrefs.cdMs, onlinePrefs.ranked);
+        })();
+        return;
+      }
+      if (launch === 'supreme') {
+        const supTarget = getSupremeTarget();
+        if (supTarget === 'online') {
+          setOnlinePref('mode', 'supreme');
+          void (async () => {
+            if (app.S && app.S.status === 'over') returnToMainMenu();
+            if (!isOnlineConnected()) {
+              const ok = await connectOnline();
+              if (!ok) {
+                toast('Could not connect to online server.');
+                return;
+              }
+            }
+            sendQueue('supreme', onlinePrefs.cdMs, onlinePrefs.ranked);
+            openOnlineLobby({ queued: true });
+          })();
+          return;
+        }
+        app.SET.gameMode = 'supreme';
+        app.SET.vs = supTarget === 'ai' ? 1 : 0;
+        saveSettings();
+        startMatch();
+        return;
+      }
+      if (launch === 'ai') {
+        app.SET.gameMode = 'classic';
+        app.SET.vs = 1;
+        saveSettings();
+        startMatch();
+        return;
+      }
+      if (launch === 'local') {
+        app.SET.vs = 0;
+        saveSettings();
+        startMatch();
+        return;
+      }
+    }
+
+    if (t.dataset.settab) {
+      saveOpponentNameIfPresent();
+      setSettingsTab(t.dataset.settab as SettingsTab);
+      sfx('tab', app.OPT.uiSfx);
+      openSettings();
       return;
     }
 
@@ -396,7 +675,7 @@ function bindGlobalEvents(): void {
       const nextTitle = t.dataset.title || null;
       if (!nextTitle || app.PROF.missions.unlockedTitles.includes(nextTitle)) {
         app.PROF.missions.equippedTitle = nextTitle;
-        saveStorage();
+        saveProfile();
         sfx('avatarPick', app.OPT.uiSfx);
         updateMenuProfilePill();
         openProfile(true);
@@ -417,7 +696,7 @@ function bindGlobalEvents(): void {
       app.PROF.avatar = t.dataset.av;
       const nm = $<HTMLInputElement>('prof-name');
       if (nm) app.PROF.name = nm.value.trim().slice(0, 16) || app.PROF.name;
-      saveStorage();
+      saveProfile();
       sfx('avatarPick', app.OPT.uiSfx);
       updateMenuProfilePill();
       openProfile(true);
@@ -456,7 +735,7 @@ function bindGlobalEvents(): void {
       else if (k === 'cursor') app.OPT.cursor = v === 'true';
       else if (k === 'uiSfx') app.OPT.uiSfx = v === 'true';
       applyVisualPrefs();
-      saveStorage();
+      saveSettings();
       sfx('settingChange', app.OPT.uiSfx);
       if (app.S) render();
       openSettings();
@@ -466,7 +745,7 @@ function bindGlobalEvents(): void {
     if (t.dataset.mute) {
       AU.mute = !AU.mute;
       AU.apply();
-      saveStorage();
+      saveSettings();
       sfx('settingChange', app.OPT.uiSfx);
       openSettings();
       return;
@@ -475,7 +754,7 @@ function bindGlobalEvents(): void {
     if (t.dataset.cd) {
       app.CD = Number(t.dataset.cd);
       if (app.S) app.S.cd = app.CD;
-      saveStorage();
+      saveSettings();
       sfx('settingChange', app.OPT.uiSfx);
       openSettings();
       return;
@@ -488,6 +767,9 @@ function bindGlobalEvents(): void {
       sfx('modalOpen', app.OPT.uiSfx);
       openSetup();
     } else if (a === 'online-lobby') {
+      if (app.S && app.S.status === 'over') {
+        returnToMainMenu();
+      }
       sfx('modalOpen', app.OPT.uiSfx);
       openOnlineLobby();
     } else if (a === 'account') {
@@ -499,46 +781,29 @@ function bindGlobalEvents(): void {
     } else if (a === 'quick-local') {
       app.SET.gameMode = 'classic';
       app.SET.vs = 0;
-      saveStorage();
+      saveSettings();
       startMatch();
     } else if (a === 'quick-ai') {
       app.SET.gameMode = 'classic';
       app.SET.vs = 1;
-      saveStorage();
+      saveSettings();
       startMatch();
     } else if (a === 'quick-supreme') {
       app.SET.gameMode = 'supreme';
       sfx('modalOpen', app.OPT.uiSfx);
-      openSetup();
+      openSetup('supreme');
     } else if (a === 'play') {
-      saveStorage();
+      saveSettings();
       startMatch();
     } else if (a === 'profile') {
       sfx('modalOpen', app.OPT.uiSfx);
       openProfile();
     } else if (a === 'save-prof') {
-      const nm = $<HTMLInputElement>('prof-name');
-      if (nm) app.PROF.name = nm.value.trim().slice(0, 16) || 'Player 1';
-      if (app.MODE.ai === 'w') app.P.b = app.PROF.name;
-      else app.P.w = app.PROF.name;
-      saveStorage();
-      updateMenuProfilePill();
-      if (app.PROF.id) {
-        void fetch('/api/guest', {
-          method: 'PATCH',
-          headers: { 'content-type': 'application/json', ...getAuthHeaders() },
-          body: JSON.stringify({
-            ...getAuthBody(),
-            name: app.PROF.name,
-            avatar: app.PROF.avatar,
-            missionsJson: app.PROF.missions,
-          }),
-        }).catch(() => undefined);
-      }
-      sfx('confirm', app.OPT.uiSfx);
-      toast('Profile saved!');
-      closeModal();
-      if (app.S) render();
+      void savePlayerProfile('prof-name', 'prof-save-status', true);
+    } else if (a === 'save-prof-inline') {
+      void savePlayerProfile('prof-name', 'prof-save-status', false);
+    } else if (a === 'save-acc-name') {
+      void savePlayerProfile('acc-name', 'acc-save-status', false);
     } else if (a === 'stats') {
       sfx('modalOpen', app.OPT.uiSfx);
       openStats();
@@ -573,7 +838,7 @@ function bindGlobalEvents(): void {
       if (!app.S || app.S.status !== 'play') return;
       sfx('modalOpen', app.OPT.uiSfx);
       modal(`<h2>Resign Match?</h2><p>Are you sure you want to resign the current game?</p>
-        <div class="row" style="margin-top:14px"><button class="danger" data-a="resign-do">Yes, Resign</button><button class="ghost-btn" data-a="close">Keep Playing</button></div>`);
+        <div class="row" style="margin-top:14px"><button type="button" class="danger" data-a="resign-do">Yes, Resign</button><button type="button" class="ghost-btn" data-a="close">Keep Playing</button></div>`);
     } else if (a === 'resign-do') {
       if (!app.S || app.S.status !== 'play') return;
       if (app.MODE.online) {
@@ -592,37 +857,13 @@ function bindGlobalEvents(): void {
       if (app.S && app.S.status === 'play' && app.S.hist.length > 0) {
         sfx('modalOpen', app.OPT.uiSfx);
         modal(`<h2>Return to Main Menu?</h2><p>Your current match is still in progress and will be ended.</p>
-          <div class="row" style="margin-top:14px"><button class="danger" data-a="menu">Leave Match</button><button class="ghost-btn" data-a="close">Stay</button></div>`);
+          <div class="row" style="margin-top:14px"><button type="button" class="danger" data-a="menu">Leave Match</button><button type="button" class="ghost-btn" data-a="close">Stay</button></div>`);
       } else {
-        document.body.classList.remove('mode-supreme');
-        delete document.body.dataset.atmo;
-        app.ATMO = 'calm';
-        app.S = null;
-        const game = $('game');
-        const menu = $('menu');
-        if (game) game.hidden = true;
-        if (menu) menu.hidden = false;
-        if (m) m.hidden = true;
+        returnToMainMenu();
         sfx('ui', app.OPT.uiSfx);
       }
     } else if (a === 'menu') {
-      closePromoPicker();
-      if (app.MODE.online) {
-        sendCancelOnline();
-        clearActiveRoom();
-        app.MODE.online = false;
-        const chatBox = $('online-chat-box');
-        if (chatBox) chatBox.hidden = true;
-      }
-      document.body.classList.remove('mode-supreme');
-      delete document.body.dataset.atmo;
-      app.ATMO = 'calm';
-      app.S = null;
-      const game = $('game');
-      const menu = $('menu');
-      if (game) game.hidden = true;
-      if (menu) menu.hidden = false;
-      if (m) m.hidden = true;
+      returnToMainMenu();
       sfx('ui', app.OPT.uiSfx);
     } else if (a === 'promo-cancel') {
       closePromoPicker();
@@ -634,7 +875,7 @@ function bindGlobalEvents(): void {
     } else if (a === 'close') {
       closeReplay();
       saveOpponentNameIfPresent();
-      saveStorage();
+      saveSettings();
       closeModal();
       if (app.S) render();
     } else if (a === 'test') {
@@ -649,8 +890,9 @@ function bindGlobalEvents(): void {
   document.addEventListener(
     'pointerenter',
     (e) => {
+      if (!app.OPT.uiSfx || e.pointerType !== 'mouse') return;
       const target = e.target as HTMLElement | null;
-      if (target && target.tagName === 'BUTTON' && e.pointerType === 'mouse') {
+      if (target && target.tagName === 'BUTTON') {
         const now = performance.now();
         if (now - app.LAST_HOVER_SFX > 140) {
           app.LAST_HOVER_SFX = now;
@@ -667,10 +909,14 @@ function bindGlobalEvents(): void {
     if (!target) return;
     if (target.id === 'vm') {
       AU.set('m', Number(target.value) / 100);
-      saveStorage();
+      const lbl = $('pct-vm');
+      if (lbl) lbl.textContent = `${target.value}%`;
+      saveSettings();
     } else if (target.id === 'vs') {
       AU.set('s', Number(target.value) / 100);
-      saveStorage();
+      const lbl = $('pct-vs');
+      if (lbl) lbl.textContent = `${target.value}%`;
+      saveSettings();
     } else if (target.id === 'lb-q') {
       app.LB_QUERY = target.value;
       if (lbSearchTimer !== null) clearTimeout(lbSearchTimer);
@@ -689,8 +935,19 @@ function bindGlobalEvents(): void {
   });
 
   addEventListener('keydown', (e) => {
+    const active = document.activeElement as HTMLElement | null;
+    if (e.key === 'Enter' && active?.id === 'prof-name') {
+      e.preventDefault();
+      void savePlayerProfile('prof-name', 'prof-save-status', false);
+      return;
+    }
+    if (e.key === 'Enter' && active?.id === 'acc-name') {
+      e.preventDefault();
+      void savePlayerProfile('acc-name', 'acc-save-status', false);
+      return;
+    }
+
     const mEl = $('m');
-    // Fast keyboard promotion shortcuts: Q / R / B / N (Esc cancels)
     if (app.PENDING_PROMO) {
       const keyUp = e.key.toUpperCase();
       if (isPromoPiece(keyUp)) {
@@ -701,40 +958,7 @@ function bindGlobalEvents(): void {
         e.preventDefault();
         return;
       }
-      if (isReplayOpen() && mEl && !mEl.hidden) {
-      if (e.key === 'ArrowLeft') {
-        replayStepBy(-1);
-        e.preventDefault();
-        return;
-      }
-      if (e.key === 'ArrowRight') {
-        replayStepBy(1);
-        e.preventDefault();
-        return;
-      }
-      if (e.key === 'Home') {
-        replayGoTo(0);
-        e.preventDefault();
-        return;
-      }
-      if (e.key === 'End') {
-        replayGoTo(999999);
-        e.preventDefault();
-        return;
-      }
-      if (e.key === ' ') {
-        replayTogglePlay();
-        e.preventDefault();
-        return;
-      }
       if (e.key === 'Escape') {
-        closeReplay();
-        closeModal();
-        e.preventDefault();
-        return;
-      }
-    }
-    if (e.key === 'Escape') {
         closePromoPicker();
         if (mEl && !mEl.hidden) closeModal();
         sfx('desel', app.OPT.uiSfx);
@@ -781,12 +1005,16 @@ function bindGlobalEvents(): void {
         return;
       }
       if (app.S && !app.PENDING_PROMO) {
+        let hadQ = false;
         for (const c of ['w', 'b'] as const) {
-          if (app.Q[c].length) cancelPremove(c);
+          if (app.Q[c].length) {
+            hadQ = true;
+            cancelPremove(c);
+          }
         }
         app.S.sel.w = null;
         app.S.sel.b = null;
-        render();
+        if (!hadQ) renderSelectionOnly();
       }
     } else if (
       (e.key === 'f' || e.key === 'F') &&
@@ -806,9 +1034,9 @@ function updateConnChip(st: ConnStatus): void {
   const lbl = $('conn-label');
   if (dot) {
     dot.style.background =
-      st === 'connected' ? 'var(--ok)' : st === 'offline' ? '#a68d70' : 'var(--gold)';
+      st === 'connected' ? '#6BC978' : st === 'offline' ? '#B39B84' : '#DFBA78';
     dot.style.boxShadow =
-      st === 'connected' ? '0 0 8px var(--ok)' : 'none';
+      st === 'connected' ? '0 0 8px #6BC978AA' : 'none';
   }
   if (lbl) {
     lbl.textContent =
@@ -829,6 +1057,11 @@ const authHash = consumeAuthHashFromUrl();
 if (authHash.error) toast(`Sign-in note: ${authHash.error}`);
 if (authHash.token) toast('Signed in with Google!');
 
+setGameLoopHook((run) => {
+  if (run) ensureGameLoop();
+  else stopGameLoop();
+});
+
 setOnlineCallbacks({
   onConnChange(st) {
     updateConnChip(st);
@@ -848,6 +1081,7 @@ setOnlineCallbacks({
     applyOnlineState(msg);
   },
   onReject(msg) {
+    rollbackOptimisticMove(msg.clientMoveId);
     if (msg.why === 'cooldown') say('Still on cooldown!');
     else if (msg.why === 'recovering') say('Piece is recovering from capture!');
     else if (msg.why === 'frozen') say('FROZEN during Checkmate Freeze!');
@@ -900,8 +1134,6 @@ updateMissionBadge();
 void syncServerDay();
 bindBoardControls();
 bindGlobalEvents();
-setInterval(aiStep, 100);
-tick();
 
 // Auto-connect to multiplayer server silently in the background (and handle ?room=CODE invite links)
 void connectOnline().then((ok) => {

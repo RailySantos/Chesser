@@ -29,6 +29,48 @@ function getGoogleRedirectUri(): string {
   return `${base}/api/auth/google/callback`;
 }
 
+export function createOAuthStateToken(upgradeGuestId?: string): string {
+  const payload = {
+    upg: upgradeGuestId || undefined,
+    exp: Date.now() + 10 * 60 * 1000,
+    n: randomHex(8),
+  };
+  const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update('oauth_state:' + body)
+    .digest('base64url');
+  return `${body}.${sig}`;
+}
+
+export function verifyOAuthStateToken(state: unknown): { upgradeGuestId?: string } | null {
+  if (typeof state !== 'string') return null;
+  const dot = state.indexOf('.');
+  if (dot <= 0) return null;
+  const body = state.slice(0, dot);
+  const sig = state.slice(dot + 1);
+  if (!body || !sig) return null;
+  const expected = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update('oauth_state:' + body)
+    .digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as {
+      upg?: string;
+      exp?: number;
+    };
+    if (!parsed || typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) {
+      return null;
+    }
+    return { upgradeGuestId: typeof parsed.upg === 'string' ? parsed.upg : undefined };
+  } catch {
+    return null;
+  }
+}
+
 export function isGoogleAuthConfigured(): boolean {
   return Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
 }

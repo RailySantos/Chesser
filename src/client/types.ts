@@ -108,6 +108,10 @@ export interface DragState {
   lastSq: number;
   g?: HTMLDivElement;
   legSet?: Map<number, Move>;
+  rect?: DOMRect;
+  sqSize?: number;
+  hoverEl?: HTMLElement | null;
+  hoverCls?: string;
 }
 
 export interface AnimEntry {

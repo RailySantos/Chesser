@@ -16,10 +16,44 @@ import {
 import { calcMaterial } from './analysis';
 import { AU, sfx } from './audio';
 import { AVATARS, avSvg, getAchievements, getAvatarDef, pc } from './data';
+import { MODE_CARD_ART, pxIcon } from './icons';
 import { getAuthHeaders, getAuthQuery, type OverMsg } from './net';
+import { onlinePrefs } from './online-ui';
 import { app, $, escHtml, fmtTime, toast } from './state';
 import { renderTutorialHtml, setTutorialStep } from './tutorial';
 import type { AvatarCategory } from './types';
+
+export type SetupMode = 'online' | 'supreme' | 'ai' | 'local';
+export type SettingsTab = 'gameplay' | 'board' | 'visuals' | 'audio';
+export type SupremeTarget = 'ai' | 'local' | 'online';
+
+let currentSetupMode: SetupMode = 'online';
+let currentSupremeTarget: SupremeTarget = 'ai';
+let currentSettingsTab: SettingsTab = 'gameplay';
+
+export function getSetupMode(): SetupMode {
+  return currentSetupMode;
+}
+
+export function setSetupMode(m: SetupMode): void {
+  currentSetupMode = m;
+}
+
+export function getSupremeTarget(): SupremeTarget {
+  return currentSupremeTarget;
+}
+
+export function setSupremeTarget(t: SupremeTarget): void {
+  currentSupremeTarget = t;
+}
+
+export function getSettingsTab(): SettingsTab {
+  return currentSettingsTab;
+}
+
+export function setSettingsTab(t: SettingsTab): void {
+  currentSettingsTab = t;
+}
 
 export function modal(html: string, boxClass = 'box'): void {
   const mb = $('mb');
@@ -61,7 +95,6 @@ export function openPromoPicker(c: Color, targetSq?: number): void {
   const shell = $('board-shell');
   const sq = targetSq ?? app.PENDING_PROMO?.to ?? (c === 'w' ? 0 : 56);
   if (!shell) {
-    // Safe fallback if board shell is missing
     sfx('modalOpen', app.OPT.uiSfx);
     modal(`<h2>Promote Pawn</h2>
       <div class="promo-grid">
@@ -71,7 +104,6 @@ export function openPromoPicker(c: Color, targetSq?: number): void {
     return;
   }
 
-  // Re-store pending promo since closePromoPicker cleared it
   const visIdx = app.FLIP ? 63 - sq : sq;
   const col = visIdx & 7;
   const isTopEdge = (visIdx >> 3) < 4;
@@ -96,33 +128,205 @@ export function openPromoPicker(c: Color, targetSq?: number): void {
   sfx('sel', app.OPT.uiSfx);
 }
 
-export function openSetup(): void {
-  const b = (k: 'vs' | 'lv' | 'me' | 'gameMode', v: string | number, label: string): string =>
-    `<button data-set="${k}:${v}" class="${String(app.SET[k]) === String(v) ? 'on' : ''}">${label}</button>`;
-  modal(`<h2>New Match</h2>
-    <h3>Ruleset</h3>
-    <div class="row">${b('gameMode', 'classic', 'Classic Chesser')}${b('gameMode', 'supreme', 'CHESSER SUPREME (Survival)')}</div>
-    ${
-      app.SET.gameMode === 'supreme'
-        ? `<p style="font-size:.82rem;color:var(--gold-hi);margin:2px 0 6px"><b>Capture everything. Survive the board.</b> Checkmate triggers a <b>Checkmate Freeze</b> capture window (3s–8s by speed, <b>4s</b> at 1s cooldown), followed by <b>Royal Reprieve</b>.</p>`
-        : ''
-    }
-    <h3>Play Online</h3>
-    <div class="row"><button type="button" class="pri" style="flex:1" data-a="online-lobby">Play Online (Global 1v1 &amp; Private Rooms)</button></div>
-    <h3>Offline Practice</h3>
-    <div class="row">${b('vs', 0, 'Local 2 Players (Same Screen)')}${b('vs', 1, 'Play Against AI')}</div>
-    ${
-      app.SET.vs
-        ? `<h3>AI Difficulty</h3><div class="row">${b('lv', 'easy', 'Easy')}${b('lv', 'medium', 'Medium')}${b('lv', 'hard', 'Hard')}</div>
-    <h3>Your Side</h3><div class="row">${b('me', 'w', 'Ivory Order (White)')}${b('me', 'b', 'Iron Legion (Black)')}</div>`
-        : ''
-    }
-    <div class="row" style="margin-top:16px">
-      <button class="pri" data-a="play">Start Offline Battle</button>
-      <button class="ghost-btn" data-a="close">Cancel</button>
-    </div>`);
+/* ============================================================================
+   PLAY CHESSER MODAL (4 LARGE PIXEL-ART MODE CARDS + QUICK-OPTIONS TRAY)
+   ============================================================================ */
+export function openSetup(initialMode?: SetupMode): void {
+  if (initialMode) currentSetupMode = initialMode;
+
+  const speeds = [500, 1000, 1500, 2000, 3000];
+  const card = (
+    id: SetupMode,
+    badge: string,
+    badgeCls: string,
+    title: string,
+    desc: string
+  ): string => `
+    <button type="button" class="mode-card ${currentSetupMode === id ? 'is-active' : ''}" data-setup-mode="${id}">
+      <span class="mode-art">${MODE_CARD_ART[id]}</span>
+      <span class="mode-copy">
+        <span class="pill ${badgeCls}">${badge}</span>
+        <strong>${title}</strong>
+        <small>${desc}</small>
+      </span>
+    </button>`;
+
+  let trayHtml = '';
+  if (currentSetupMode === 'online') {
+    trayHtml = `
+      <div class="qt-head">
+        <div>
+          <b>Play Online · Live 1v1</b>
+          <div><small>Match with players worldwide or invite a friend with a private code.</small></div>
+        </div>
+      </div>
+      <div class="qt-row">
+        <span class="qt-lbl">Ruleset</span>
+        <div class="seg">
+          <button type="button" class="${onlinePrefs.mode === 'classic' ? 'on' : ''}" data-setup-ol-mode="classic">Classic</button>
+          <button type="button" class="${onlinePrefs.mode === 'supreme' ? 'on' : ''}" data-setup-ol-mode="supreme">CHESSER SUPREME</button>
+        </div>
+      </div>
+      <div class="qt-row">
+        <span class="qt-lbl">Match Type</span>
+        <div class="seg">
+          <button type="button" class="${onlinePrefs.ranked ? 'on' : ''}" data-setup-ol-ranked="1">Ranked Elo</button>
+          <button type="button" class="${!onlinePrefs.ranked ? 'on' : ''}" data-setup-ol-ranked="0">Casual</button>
+        </div>
+      </div>
+      <div class="qt-row">
+        <span class="qt-lbl">Cooldown</span>
+        <div class="seg">
+          ${speeds.map((cd) => `<button type="button" class="${onlinePrefs.cdMs === cd ? 'on' : ''}" data-setup-ol-cd="${cd}">${cd / 1000}s</button>`).join('')}
+        </div>
+      </div>
+      <div class="qt-foot">
+        <div class="row" style="margin:0">
+          <button type="button" class="ghost-btn sm" data-setup-launch="online-create">Create Private Room</button>
+          <button type="button" class="ghost-btn sm" data-a="online-lobby">Join Room Code</button>
+        </div>
+        <button type="button" class="pri" data-setup-launch="online-find">${pxIcon('swords')} Find Online Match</button>
+      </div>`;
+  } else if (currentSetupMode === 'supreme') {
+    trayHtml = `
+      <div class="qt-head">
+        <div>
+          <b>CHESSER SUPREME · Survival Mode</b>
+          <div><small>Checkmate freezes the trapped side (4s at 1s cooldown) before a Royal Reprieve escape!</small></div>
+        </div>
+      </div>
+      <div class="qt-row">
+        <span class="qt-lbl">Play Mode</span>
+        <div class="seg">
+          <button type="button" class="${currentSupremeTarget === 'ai' ? 'on' : ''}" data-setup-sup-target="ai">vs AI</button>
+          <button type="button" class="${currentSupremeTarget === 'local' ? 'on' : ''}" data-setup-sup-target="local">Local 2P</button>
+          <button type="button" class="${currentSupremeTarget === 'online' ? 'on' : ''}" data-setup-sup-target="online">Online 1v1</button>
+        </div>
+      </div>
+      ${
+        currentSupremeTarget === 'ai'
+          ? `<div class="qt-row">
+               <span class="qt-lbl">AI Difficulty</span>
+               <div class="seg">
+                 <button type="button" class="${app.SET.lv === 'easy' ? 'on' : ''}" data-set="lv:easy">Easy</button>
+                 <button type="button" class="${app.SET.lv === 'medium' ? 'on' : ''}" data-set="lv:medium">Medium</button>
+                 <button type="button" class="${app.SET.lv === 'hard' ? 'on' : ''}" data-set="lv:hard">Hard</button>
+               </div>
+             </div>
+             <div class="qt-row">
+               <span class="qt-lbl">Your Side</span>
+               <div class="seg">
+                 <button type="button" class="${app.SET.me === 'w' ? 'on' : ''}" data-set="me:w">White</button>
+                 <button type="button" class="${app.SET.me === 'b' ? 'on' : ''}" data-set="me:b">Black</button>
+               </div>
+             </div>`
+          : currentSupremeTarget === 'online'
+            ? `<div class="qt-row">
+                 <span class="qt-lbl">Match Type</span>
+                 <div class="seg">
+                   <button type="button" class="${onlinePrefs.ranked ? 'on' : ''}" data-setup-ol-ranked="1">Ranked Elo</button>
+                   <button type="button" class="${!onlinePrefs.ranked ? 'on' : ''}" data-setup-ol-ranked="0">Casual</button>
+                 </div>
+               </div>`
+            : ''
+      }
+      <div class="qt-row">
+        <span class="qt-lbl">Cooldown</span>
+        <div class="seg">
+          ${speeds
+            .map((cd) => {
+              const active = currentSupremeTarget === 'online' ? onlinePrefs.cdMs === cd : app.CD === cd;
+              return `<button type="button" class="${active ? 'on' : ''}" data-setup-cd="${cd}">${cd / 1000}s</button>`;
+            })
+            .join('')}
+        </div>
+      </div>
+      <div class="qt-foot">
+        <button type="button" class="ghost-btn sm" data-a="close">Cancel</button>
+        <button type="button" class="pri" data-setup-launch="supreme">${pxIcon('crown')} Start CHESSER SUPREME</button>
+      </div>`;
+  } else if (currentSetupMode === 'ai') {
+    trayHtml = `
+      <div class="qt-head">
+        <div>
+          <b>Play Against AI · Offline Practice</b>
+          <div><small>Battle a real-time chess engine with independent move cooldowns.</small></div>
+        </div>
+      </div>
+      <div class="qt-row">
+        <span class="qt-lbl">AI Difficulty</span>
+        <div class="seg">
+          <button type="button" class="${app.SET.lv === 'easy' ? 'on' : ''}" data-set="lv:easy">Easy</button>
+          <button type="button" class="${app.SET.lv === 'medium' ? 'on' : ''}" data-set="lv:medium">Medium</button>
+          <button type="button" class="${app.SET.lv === 'hard' ? 'on' : ''}" data-set="lv:hard">Hard</button>
+        </div>
+      </div>
+      <div class="qt-row">
+        <span class="qt-lbl">Your Side</span>
+        <div class="seg">
+          <button type="button" class="${app.SET.me === 'w' ? 'on' : ''}" data-set="me:w">Ivory (White)</button>
+          <button type="button" class="${app.SET.me === 'b' ? 'on' : ''}" data-set="me:b">Iron (Black)</button>
+        </div>
+      </div>
+      <div class="qt-row">
+        <span class="qt-lbl">Cooldown</span>
+        <div class="seg">
+          ${speeds.map((cd) => `<button type="button" class="${app.CD === cd ? 'on' : ''}" data-setup-cd="${cd}">${cd / 1000}s</button>`).join('')}
+        </div>
+      </div>
+      <div class="qt-foot">
+        <button type="button" class="ghost-btn sm" data-a="close">Cancel</button>
+        <button type="button" class="pri" data-setup-launch="ai">${pxIcon('swords')} Start AI Match</button>
+      </div>`;
+  } else {
+    trayHtml = `
+      <div class="qt-head">
+        <div>
+          <b>Local 2 Players · Same Screen</b>
+          <div><small>Both sides share one board with independent selections and cooldowns.</small></div>
+        </div>
+      </div>
+      <div class="qt-row">
+        <span class="qt-lbl">Ruleset</span>
+        <div class="seg">
+          <button type="button" class="${app.SET.gameMode === 'classic' ? 'on' : ''}" data-set="gameMode:classic">Classic Chesser</button>
+          <button type="button" class="${app.SET.gameMode === 'supreme' ? 'on' : ''}" data-set="gameMode:supreme">CHESSER SUPREME</button>
+        </div>
+      </div>
+      <div class="qt-row">
+        <span class="qt-lbl">Cooldown</span>
+        <div class="seg">
+          ${speeds.map((cd) => `<button type="button" class="${app.CD === cd ? 'on' : ''}" data-setup-cd="${cd}">${cd / 1000}s</button>`).join('')}
+        </div>
+      </div>
+      <div class="qt-foot">
+        <button type="button" class="ghost-btn sm" data-a="close">Cancel</button>
+        <button type="button" class="pri" data-setup-launch="local">${pxIcon('swords')} Start Local 2P</button>
+      </div>`;
+  }
+
+  modal(
+    `<div class="modal-head">
+       <div>
+         <h2>${pxIcon('swords')} Play Chesser</h2>
+         <p class="modal-sub">Pick a mode card below, adjust your speed, and step onto the board.</p>
+       </div>
+       <button type="button" class="ghost-btn close-x" data-a="close" aria-label="Close">×</button>
+     </div>
+     <div class="mode-grid">
+       ${card('online', 'Global 1v1', 'pill-pine', 'Play Online', 'Live matchmaking, Ranked Elo, or private friend rooms.')}
+       ${card('supreme', 'Survival', 'pill-terra', 'CHESSER SUPREME', '4s Checkmate Freeze & Royal Reprieve survival rules.')}
+       ${card('ai', 'Offline AI', 'pill-wood', 'Play Against AI', 'Sharpen your speed against Easy, Medium, or Hard AI.')}
+       ${card('local', 'Same Screen', 'pill-ivory', 'Local 2 Players', 'Side-by-side real-time chess on one wooden board.')}
+     </div>
+     <div class="quick-tray">${trayHtml}</div>`,
+    'box box-wide'
+  );
 }
 
+/* ============================================================================
+   PLAYER PROFILE (WITH WORKING INLINE USERNAME EDIT + SAVE)
+   ============================================================================ */
 export function openProfile(preserveTab = false): void {
   const curAv = getAvatarDef(app.PROF.avatar);
   if (!preserveTab) app.AV_TAB = curAv.cat;
@@ -169,7 +373,10 @@ export function openProfile(preserveTab = false): void {
       ${!unlockedTitles.length ? '<small class="prof-note" style="margin:4px 0 0">Complete Career Missions to earn cosmetic titles!</small>' : ''}
     </div>`;
 
-  modal(`<h2>Player Profile</h2>
+  modal(`<div class="modal-head">
+      <h2>${pxIcon('profile')} Player Profile</h2>
+      <button type="button" class="ghost-btn close-x" data-a="close" aria-label="Close">×</button>
+    </div>
     <div class="prof-hero">
       <div class="prof-hero-av">${avSvg(app.PROF.avatar, 74)}</div>
       <div class="prof-hero-meta">
@@ -178,7 +385,11 @@ export function openProfile(preserveTab = false): void {
           <span class="prof-char-pill">${escHtml(curAv.name)} · ${escHtml(shownTitle)}</span>
         </div>
         <label class="prof-label" for="prof-name">Username</label>
-        <input id="prof-name" type="text" value="${escHtml(app.PROF.name)}" maxlength="16" placeholder="Enter your name">
+        <div class="inline-name-row">
+          <input id="prof-name" type="text" value="${escHtml(app.PROF.name)}" maxlength="16" placeholder="Enter your username">
+          <button type="button" class="pri sm" data-a="save-prof-inline">Save</button>
+        </div>
+        <div class="prof-status" id="prof-save-status" aria-live="polite"></div>
       </div>
     </div>
     <h3>Choose Avatar</h3>
@@ -203,12 +414,15 @@ export function openProfile(preserveTab = false): void {
       <div class="kpi"><small>Fastest Win</small><b>${fastest}</b></div>
     </div>
     <p class="prof-note">Avg match: ${avgSec} · Best win streak: ${app.PROF.bestStreak || 0}</p>
-    <div class="row" style="margin-top:12px">
-      <button class="pri" data-a="save-prof">Save Profile</button>
-      <button class="ghost-btn" data-a="close">Close</button>
+    <div class="row" style="margin-top:14px">
+      <button type="button" class="pri" data-a="save-prof">Save &amp; Close</button>
+      <button type="button" class="ghost-btn" data-a="close">Close</button>
     </div>`);
 }
 
+/* ============================================================================
+   MATCH HISTORY & STATS
+   ============================================================================ */
 export function openStats(): void {
   const wr = app.PROF.games ? Math.round((app.PROF.wins / app.PROF.games) * 100) : 0;
   const avgSec = app.PROF.games ? fmtTime(app.PROF.durMs / app.PROF.games) : '00:00';
@@ -239,7 +453,10 @@ export function openStats(): void {
         .join('')
     : '<p style="color:var(--mu);font-size:.86rem">No matches played yet. Finish a game to review &amp; replay it here.</p>';
 
-  modal(`<h2>Match History &amp; Stats</h2>
+  modal(`<div class="modal-head">
+      <h2>${pxIcon('history')} Match History &amp; Stats</h2>
+      <button type="button" class="ghost-btn close-x" data-a="close" aria-label="Close">×</button>
+    </div>
     <div class="kpi-grid">
       <div class="kpi"><small>Total Games</small><b>${app.PROF.games}</b></div>
       <div class="kpi"><small>Wins / Losses</small><b>${app.PROF.wins} / ${app.PROF.losses}</b></div>
@@ -256,7 +473,7 @@ export function openStats(): void {
     <div class="ach-grid">
       ${achs.map((a) => `<div class="ach ${a.ok ? 'unlocked' : ''}"><span class="a-ico">${a.ico}</span><div><b>${a.name}</b><small>${a.desc}</small></div></div>`).join('')}
     </div>
-    <div class="row" style="margin-top:12px"><button class="pri" data-a="close">Done</button></div>`);
+    <div class="row" style="margin-top:12px"><button type="button" class="pri" data-a="close">Done</button></div>`);
 
   void refreshCloudMatchHistory();
 }
@@ -316,6 +533,9 @@ async function refreshCloudMatchHistory(): Promise<void> {
   }
 }
 
+/* ============================================================================
+   LEADERBOARD & SPEED RANKS
+   ============================================================================ */
 let lbFetchSeq = 0;
 
 export async function refreshLeaderboardBody(): Promise<void> {
@@ -359,15 +579,18 @@ export async function refreshLeaderboardBody(): Promise<void> {
 }
 
 export function openLeaderboard(): void {
-  modal(`<h2>Global Ranks</h2>
+  modal(`<div class="modal-head">
+      <h2>${pxIcon('trophy')} Global Ranks</h2>
+      <button type="button" class="ghost-btn close-x" data-a="close" aria-label="Close">×</button>
+    </div>
     <div class="row">
-      <button data-lbsort="rating" class="${app.LB_SORT === 'rating' ? 'on' : ''}">Current Rating</button>
-      <button data-lbsort="peak" class="${app.LB_SORT === 'peak' ? 'on' : ''}">Peak Rating</button>
-      <button class="ghost-btn" data-a="ranks">Speed Rank Tiers (1–10)</button>
+      <button type="button" data-lbsort="rating" class="${app.LB_SORT === 'rating' ? 'on' : ''}">Current Rating</button>
+      <button type="button" data-lbsort="peak" class="${app.LB_SORT === 'peak' ? 'on' : ''}">Peak Rating</button>
+      <button type="button" class="ghost-btn" data-a="ranks">Speed Rank Tiers (1–10)</button>
     </div>
     <input id="lb-q" type="text" value="${escHtml(app.LB_QUERY)}" placeholder="Search player username...">
     <div id="lb-body"><div class="lb-empty">Checking leaderboard data...</div></div>
-    <div class="row" style="margin-top:12px"><button class="pri" data-a="close">Close</button></div>`);
+    <div class="row" style="margin-top:12px"><button type="button" class="pri" data-a="close">Close</button></div>`);
   void refreshLeaderboardBody();
 }
 
@@ -389,32 +612,55 @@ export function openRankLadder(): void {
     })
     .join('');
 
-  modal(`<h2>Chesser Speed Ranks</h2>
-    <p style="font-size:.84rem;color:var(--mu);margin-top:0">Chesser replaces traditional chess titles (IM / GM) with 10 speed-based ranks calibrated to your Glicko Elo — climbing from <b>Turtle</b> up to <b>Light Speed Master (2400+)</b>.</p>
+  modal(`<div class="modal-head">
+      <h2>${pxIcon('trophy')} Chesser Speed Ranks</h2>
+      <button type="button" class="ghost-btn close-x" data-a="close" aria-label="Close">×</button>
+    </div>
+    <p style="font-size:.86rem;margin-top:0">Chesser replaces traditional chess titles (IM / GM) with 10 speed-based ranks calibrated to your Glicko Elo — climbing from <b>Turtle</b> up to <b>Light Speed Master (2400+)</b>.</p>
     <div class="rk-ladder">${rowsHtml}</div>
     <div class="row" style="margin-top:14px">
-      <button class="ghost-btn" data-a="leaderboard">Back to Leaderboard</button>
-      <button class="pri" data-a="close">Close</button>
+      <button type="button" class="ghost-btn" data-a="leaderboard">Back to Leaderboard</button>
+      <button type="button" class="pri" data-a="close">Close</button>
     </div>`);
 }
 
+/* ============================================================================
+   ABOUT & CREDITS (WITH PRIVACY & TERMS LINKS)
+   ============================================================================ */
 export function openAbout(): void {
-  modal(`<h2>About Chesser</h2>
+  modal(`<div class="modal-head">
+      <h2>About Chesser</h2>
+      <button type="button" class="ghost-btn close-x" data-a="close" aria-label="Close">×</button>
+    </div>
     <div class="about-card">
       <div class="about-row"><span>Created by</span><b>Colam</b></div>
       <div class="about-row"><span>Contact</span><a href="mailto:colamilkft@gmail.com">colamilkft@gmail.com</a></div>
     </div>
-    <p style="font-size:.82rem;color:var(--mu);text-align:center;margin-top:10px">Real-Time Battle Chess — No Turns, Just Speed.</p>
-    <div class="row" style="justify-content:center;margin-top:14px"><button class="pri" data-a="close">Close</button></div>`);
+    <p style="font-size:.84rem;color:var(--mu);text-align:center;margin-top:10px">Real-Time Battle Chess — No Turns, Just Speed.</p>
+    <div class="legal-links">
+      <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>
+      <span>·</span>
+      <a href="/terms" target="_blank" rel="noopener">Terms of Service</a>
+    </div>
+    <div class="row" style="justify-content:center;margin-top:14px"><button type="button" class="pri" data-a="close">Close</button></div>`);
 }
 
-export function openSettings(testRes?: string): void {
+/* ============================================================================
+   4-DRAWER SETTINGS CABINET (GAMEPLAY / BOARD & PIECES / VISUALS / AUDIO)
+   ============================================================================ */
+export function openSettings(testRes?: string, initialTab?: SettingsTab): void {
+  if (initialTab) currentSettingsTab = initialTab;
+
   const ob = (
     k: keyof typeof app.OPT,
     v: string | boolean,
     label: string
   ): string =>
-    `<button data-opt="${k}:${v}" class="${String(app.OPT[k]) === String(v) ? 'on' : ''}">${label}</button>`;
+    `<button type="button" class="sm ${String(app.OPT[k]) === String(v) ? 'on' : 'ghost-btn'}" data-opt="${k}:${v}">${label}</button>`;
+
+  const toggle = (k: 'legalInd' | 'autoQueen' | 'cursor' | 'uiSfx', on: boolean): string =>
+    `<button type="button" class="px-toggle ${on ? 'is-on' : 'is-off'}" data-opt="${k}:${!on}" role="switch" aria-checked="${on}">${on ? 'ON' : 'OFF'}</button>`;
+
   const soundPreviews: ReadonlyArray<readonly [string, string]> = [
     ['move', 'Move'],
     ['cap', 'Capture'],
@@ -425,31 +671,212 @@ export function openSettings(testRes?: string): void {
     ['recEnd', 'Recovered'],
   ];
 
-  modal(`<h2>Settings</h2>
-    <h3>Move Cooldown (Local / AI)</h3>
-    <div class="row">${[500, 1000, 1500, 2000, 3000].map((v) => `<button data-cd="${v}" class="${v === app.CD ? 'on' : ''}">${v / 1000}s</button>`).join('')}</div>
-    <h3>Board &amp; Piece Appearance</h3>
-    <div class="row">${ob('board', 'oak', 'Classic Oak')}${ob('board', 'walnut', 'Dark Walnut')}${ob('board', 'maple', 'Royal Maple')}</div>
-    <div class="row">${ob('pieces', 'classic', 'Ivory & Iron')}${ob('pieces', 'royal', 'Gold & Obsidian')}${ob('pieces', 'parchment', 'Parchment')}</div>
-    <h3>Gameplay &amp; Indicators</h3>
-    <div class="row">${ob('legalInd', true, 'Legal Moves: On')}${ob('legalInd', false, 'Legal Moves: Off')}</div>
-    <div class="row">${ob('threatInd', 'off', 'Threats: Off')}${ob('threatInd', 'basic', 'Threats: Basic')}${ob('threatInd', 'full', 'Threats: Full')}</div>
-    <div class="row">${ob('autoQueen', false, 'Promotion Picker')}${ob('autoQueen', true, 'Auto-Queen')}</div>
-    <div class="row">${ob('anim', 'full', 'Anim: Full')}${ob('anim', 'subtle', 'Anim: Subtle')}${ob('anim', 'off', 'Reduced Motion')}</div>
-    <div class="row">${ob('cursor', true, 'Wood Cursor: On')}${ob('cursor', false, 'System Cursor')}</div>
-    <h3>Sound &amp; Audio</h3>
-    <div class="row">
-      <button data-mute="1" class="${AU.mute ? 'on' : ''}">${AU.mute ? 'Muted' : 'Mute All'}</button>
-      ${ob('uiSfx', true, 'UI Sounds: On')}${ob('uiSfx', false, 'UI Sounds: Off')}
-    </div>
-    <div class="row">${soundPreviews.map(([k, label]) => `<button class="ghost-btn sm" data-snd="${k}">${label}</button>`).join('')}</div>
-    <small>Master Volume</small><input type="range" id="vm" min="0" max="100" value="${Math.round(AU.m * 100)}">
-    <small>Effects Volume</small><input type="range" id="vs" min="0" max="100" value="${Math.round(AU.s * 100)}">
-    <h3>Local 2P Opponent Name</h3>
-    <input id="n2" type="text" value="${escHtml(app.player2Name)}" maxlength="16">
-    <div class="row"><button class="ghost-btn sm" data-a="test">Run Rules Self-Test</button></div>
-    <div class="res">${testRes || ''}</div>
-    <div class="row" style="margin-top:12px"><button class="pri" data-a="close">Done</button></div>`);
+  const pieceSwatches: ReadonlyArray<{
+    id: 'classic' | 'royal' | 'parchment';
+    name: string;
+    wb: string;
+    wt: string;
+    we: string;
+    bb: string;
+    bt: string;
+    be: string;
+  }> = [
+    {
+      id: 'classic',
+      name: 'Ivory & Iron',
+      wb: '#FAF5EA',
+      wt: '#CFA046',
+      we: '#3F2917',
+      bb: '#3E4253',
+      bt: '#A4ACD1',
+      be: '#12131A',
+    },
+    {
+      id: 'royal',
+      name: 'Gold & Obsidian',
+      wb: '#FFF9EB',
+      wt: '#E0AA35',
+      we: '#4B2E12',
+      bb: '#2B2533',
+      bt: '#D8A348',
+      be: '#0B0810',
+    },
+    {
+      id: 'parchment',
+      name: 'Parchment',
+      wb: '#FBF6EC',
+      wt: '#BFA06C',
+      we: '#463423',
+      bb: '#5B3F2B',
+      bt: '#C99E6B',
+      be: '#1E120A',
+    },
+  ];
+
+  let paneHtml = '';
+  if (currentSettingsTab === 'gameplay') {
+    paneHtml = `
+      <div class="set-row">
+        <div class="set-info">
+          <b>Move Cooldown (Local / AI)</b>
+          <small>How long you wait between moves in offline matches.</small>
+        </div>
+        <div class="row" style="margin:0">
+          ${[500, 1000, 1500, 2000, 3000].map((v) => `<button type="button" data-cd="${v}" class="sm ${v === app.CD ? 'on' : 'ghost-btn'}">${v / 1000}s</button>`).join('')}
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-info">
+          <b>Auto-Queen Promotion</b>
+          <small>Skip the promotion picker and promote pawns to Queen immediately.</small>
+        </div>
+        ${toggle('autoQueen', app.OPT.autoQueen)}
+      </div>
+      <div class="set-row">
+        <div class="set-info">
+          <b>Legal Move Indicators</b>
+          <small>Show green dots and orange capture rings for the selected piece.</small>
+        </div>
+        ${toggle('legalInd', app.OPT.legalInd)}
+      </div>
+      <div class="set-row">
+        <div class="set-info">
+          <b>Threat &amp; Defense Badges</b>
+          <small>Highlight hanging pieces (!) and defended pieces on the board.</small>
+        </div>
+        <div class="row" style="margin:0">
+          ${ob('threatInd', 'off', 'Off')}${ob('threatInd', 'basic', 'Basic')}${ob('threatInd', 'full', 'Full')}
+        </div>
+      </div>
+      <div class="set-row" style="flex-direction:column;align-items:stretch;gap:6px">
+        <div class="set-info">
+          <b>Local 2P Opponent Name</b>
+          <small>Displayed on the second player card in same-screen games.</small>
+        </div>
+        <input id="n2" type="text" value="${escHtml(app.player2Name)}" maxlength="16" style="margin-bottom:0">
+      </div>
+      <div class="set-row" style="flex-direction:column;align-items:stretch;gap:6px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+          <div class="set-info">
+            <b>Chess Rules Self-Test</b>
+            <small>Verify castling, en passant, promotions, checkmate, and AI.</small>
+          </div>
+          <button type="button" class="ghost-btn sm" data-a="test">Run Self-Test</button>
+        </div>
+        ${testRes ? `<div class="res">${testRes}</div>` : ''}
+      </div>`;
+  } else if (currentSettingsTab === 'board') {
+    paneHtml = `
+      <div>
+        <h3 style="margin-top:0">Wooden Board Finish</h3>
+        <div class="swatch-grid">
+          <button type="button" class="swatch-card ${app.OPT.board === 'oak' ? 'on' : ''}" data-opt="board:oak">
+            <span class="mini-checker"><i class="sw-oak-l"></i><i class="sw-oak-d"></i><i class="sw-oak-d"></i><i class="sw-oak-l"></i></span>
+            <b>Classic Oak</b>
+          </button>
+          <button type="button" class="swatch-card ${app.OPT.board === 'walnut' ? 'on' : ''}" data-opt="board:walnut">
+            <span class="mini-checker"><i class="sw-wal-l"></i><i class="sw-wal-d"></i><i class="sw-wal-d"></i><i class="sw-wal-l"></i></span>
+            <b>Dark Walnut</b>
+          </button>
+          <button type="button" class="swatch-card ${app.OPT.board === 'maple' ? 'on' : ''}" data-opt="board:maple">
+            <span class="mini-checker"><i class="sw-map-l"></i><i class="sw-map-d"></i><i class="sw-map-d"></i><i class="sw-map-l"></i></span>
+            <b>Royal Maple</b>
+          </button>
+        </div>
+      </div>
+      <div>
+        <h3>Handcrafted Piece Set</h3>
+        <div class="swatch-grid">
+          ${pieceSwatches
+            .map(
+              (s) => `
+            <button type="button" class="swatch-card ${app.OPT.pieces === s.id ? 'on' : ''}" data-opt="pieces:${s.id}">
+              <span class="swatch-pieces">
+                <span class="p w" style="--b:${s.wb};--t:${s.wt};--e:${s.we}">${pc('K')}</span>
+                <span class="p b" style="--b:${s.bb};--t:${s.bt};--e:${s.be}">${pc('K')}</span>
+              </span>
+              <b>${s.name}</b>
+            </button>`
+            )
+            .join('')}
+        </div>
+      </div>`;
+  } else if (currentSettingsTab === 'visuals') {
+    paneHtml = `
+      <div class="set-row">
+        <div class="set-info">
+          <b>Animation Style</b>
+          <small>Choose full board polish, subtle effects, or reduced motion.</small>
+        </div>
+        <div class="row" style="margin:0">
+          ${ob('anim', 'full', 'Full')}${ob('anim', 'subtle', 'Subtle')}${ob('anim', 'off', 'Reduced')}
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-info">
+          <b>Custom Wooden Cursor</b>
+          <small>Use handcrafted ivory &amp; wood pointers on desktop mice.</small>
+        </div>
+        ${toggle('cursor', app.OPT.cursor)}
+      </div>`;
+  } else {
+    paneHtml = `
+      <div class="set-row">
+        <div class="set-info">
+          <b>Mute All Audio</b>
+          <small>Silence all board and menu sounds instantly.</small>
+        </div>
+        <button type="button" class="px-toggle ${AU.mute ? 'is-on' : 'is-off'}" data-mute="1" role="switch" aria-checked="${AU.mute}">${AU.mute ? 'MUTED' : 'ACTIVE'}</button>
+      </div>
+      <div class="set-row">
+        <div class="set-info">
+          <b>Wooden UI Clicks</b>
+          <small>Soft board-game ticks for menus, drawers, and buttons.</small>
+        </div>
+        ${toggle('uiSfx', app.OPT.uiSfx)}
+      </div>
+      <div>
+        <div class="slider-head">
+          <span>Master Volume</span>
+          <span class="slider-pct" id="pct-vm">${Math.round(AU.m * 100)}%</span>
+        </div>
+        <input type="range" id="vm" min="0" max="100" value="${Math.round(AU.m * 100)}">
+        <div class="slider-head">
+          <span>Board Effects Volume</span>
+          <span class="slider-pct" id="pct-vs">${Math.round(AU.s * 100)}%</span>
+        </div>
+        <input type="range" id="vs" min="0" max="100" value="${Math.round(AU.s * 100)}">
+      </div>
+      <div>
+        <h3 style="margin-top:4px">Preview Board Sounds</h3>
+        <div class="row" style="margin-bottom:0">
+          ${soundPreviews.map(([k, label]) => `<button type="button" class="ghost-btn sm" data-snd="${k}">${label}</button>`).join('')}
+        </div>
+      </div>`;
+  }
+
+  const navTab = (id: SettingsTab, ico: 'swords' | 'board' | 'eye' | 'sound', label: string): string =>
+    `<button type="button" class="cab-tab ${currentSettingsTab === id ? 'on' : ''}" data-settab="${id}">${pxIcon(ico)} <span>${label}</span></button>`;
+
+  modal(
+    `<div class="modal-head">
+       <h2>${pxIcon('gear')} Settings</h2>
+       <button type="button" class="ghost-btn close-x" data-a="close" aria-label="Close">×</button>
+     </div>
+     <div class="cabinet">
+       <nav class="cab-nav" aria-label="Settings Categories">
+         ${navTab('gameplay', 'swords', 'Gameplay')}
+         ${navTab('board', 'board', 'Board & Pieces')}
+         ${navTab('visuals', 'eye', 'Visuals')}
+         ${navTab('audio', 'sound', 'Audio')}
+       </nav>
+       <div class="cab-pane">${paneHtml}</div>
+     </div>
+     <div class="row" style="justify-content:flex-end;margin-top:14px;margin-bottom:0">
+       <button type="button" class="pri" data-a="close">Done</button>
+     </div>`,
+    'box box-wide'
+  );
 }
 
 export function openHow(stepIdx?: number): void {
@@ -457,6 +884,9 @@ export function openHow(stepIdx?: number): void {
   modal(renderTutorialHtml());
 }
 
+/* ============================================================================
+   MATCH SUMMARIES (OFFLINE & ONLINE)
+   ============================================================================ */
 export function showMatchSummary(dur: number): void {
   const S = app.S;
   if (!S) return;
@@ -492,16 +922,16 @@ export function showMatchSummary(dur: number): void {
     </div>
     ${
       Math.max(app.COMBO.w.best, app.COMBO.b.best) >= 2
-        ? `<p style="font-size:.82rem;color:var(--gold-hi);text-align:center;margin:4px 0 0">Best Capture Combo — White: <b>${getComboInfo(app.COMBO.w.best)?.label || '—'}</b> · Black: <b>${getComboInfo(app.COMBO.b.best)?.label || '—'}</b></p>`
+        ? `<p style="font-size:.84rem;color:var(--wood-dk);font-weight:700;text-align:center;margin:4px 0 0">Best Capture Combo — White: <b>${getComboInfo(app.COMBO.w.best)?.label || '—'}</b> · Black: <b>${getComboInfo(app.COMBO.b.best)?.label || '—'}</b></p>`
         : ''
     }
     <p style="font-size:.82rem;color:var(--mu);text-align:center">Local &amp; AI games are unrated. Global rating changes apply to online ranked matches.</p>
     <div class="row" style="justify-content:center;margin-top:14px">
-      <button class="pri" data-a="play">Rematch</button>
-      <button class="ghost-btn" data-replay-idx="0">▶ Replay Match</button>
-      <button class="ghost-btn" data-a="share-result">Share Result</button>
-      <button class="ghost-btn" data-a="stats">Match History</button>
-      <button class="ghost-btn" data-a="menu">Main Menu</button>
+      <button type="button" class="pri" data-a="play">Rematch</button>
+      <button type="button" class="ghost-btn" data-replay-idx="0">▶ Replay Match</button>
+      <button type="button" class="ghost-btn" data-a="share-result">Share Result</button>
+      <button type="button" class="ghost-btn" data-a="stats">Match History</button>
+      <button type="button" class="ghost-btn" data-a="menu">Main Menu</button>
     </div>`);
 }
 
@@ -516,19 +946,15 @@ export function showOnlineMatchSummary(msg: OverMsg): void {
     : msg.voidWhy
       ? `Unrated (${msg.voidWhy})`
       : 'Casual (Unrated)';
-  const deltaColor = !msg.rated ? 'var(--mu)' : myR.delta >= 0 ? 'var(--ok)' : '#ff7878';
-  const title = !w
-    ? 'DRAW'
-    : w === mySide
-      ? 'VICTORY!'
-      : 'DEFEAT';
+  const deltaColor = !msg.rated ? 'var(--mu)' : myR.delta >= 0 ? 'var(--pine-dk)' : 'var(--bad)';
+  const title = !w ? 'DRAW' : w === mySide ? 'VICTORY!' : 'DEFEAT';
 
   modal(`<p class="win">${title}</p>
     <p style="text-align:center">
       <b>${escHtml(app.P[mySide])}</b> vs <b>${escHtml(app.P[oppSide])}</b><br>
       <small style="color:var(--mu)">${escHtml(formatEndReason(msg.why))}</small>
     </p>
-    <div style="display:flex;align-items:center;justify-content:center;gap:10px;background:#2b180c;border:2px solid #8a5c34;border-radius:12px;padding:10px;margin:8px 0">
+    <div class="summary-elo-bar">
       ${renderRankPillHtml(myR.after)}
       <b>★ ${myR.after}</b>
       <span style="font-weight:800;color:${deltaColor}">(${escHtml(deltaStr)})</span>
@@ -540,10 +966,10 @@ export function showOnlineMatchSummary(msg: OverMsg): void {
       <div class="kpi"><small>Captures (W/B)</small><b>${msg.stats.captures.w} / ${msg.stats.captures.b}</b></div>
     </div>
     <div class="row" style="justify-content:center;margin-top:14px">
-      <button class="pri" data-a="online-rematch">${app.MODE.rematchOffered ? 'Accept Rematch!' : 'Request Rematch'}</button>
-      ${msg.matchId ? `<button class="ghost-btn" data-replay-server-id="${escHtml(msg.matchId)}">▶ Replay Match</button>` : ''}
-      <button class="ghost-btn" data-a="online-lobby">Find New Match</button>
-      <button class="ghost-btn" data-a="menu">Main Menu</button>
+      <button type="button" class="pri" data-a="online-rematch">${app.MODE.rematchOffered ? 'Accept Rematch!' : 'Request Rematch'}</button>
+      ${msg.matchId ? `<button type="button" class="ghost-btn" data-replay-server-id="${escHtml(msg.matchId)}">▶ Replay Match</button>` : ''}
+      <button type="button" class="ghost-btn" data-a="online-lobby">Find New Match</button>
+      <button type="button" class="ghost-btn" data-a="menu">Main Menu</button>
     </div>`);
 }
 

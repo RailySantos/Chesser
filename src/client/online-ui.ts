@@ -4,21 +4,22 @@ import type { GameMode } from '../shared/types';
 import { renderRankPillHtml } from '../shared/ranks';
 import { sfx } from './audio';
 import { avSvg } from './data';
+import { pxIcon } from './icons';
 import { closeModal, modal, updateMenuProfilePill } from './modals';
 import {
   connectOnline,
   fetchAuthStatus,
-  getActiveRoomCode,
   getAuthBody,
   getAuthHeaders,
   getAuthQuery,
   getConnStatus,
   getGoogleAuthUrl,
+  getWaitingRoomCode,
   isGuestSession,
   isOnlineConnected,
   isQueuedOnline,
+  leaveOnlineMatch,
   logoutAccount,
-  sendCancelOnline,
   sendCreateRoom,
   sendJoinRoom,
   sendMatchChat,
@@ -88,11 +89,17 @@ function connBadgeHtml(): string {
         : 'Offline';
   const color =
     st === 'connected'
-      ? 'var(--ok)'
+      ? '#2E6A36'
       : st === 'connecting' || st === 'reconnecting'
-        ? 'var(--gold)'
-        : 'var(--bad)';
-  return `<span id="lobby-conn-pill" style="display:inline-flex;align-items:center;gap:6px;font-size:.78rem;font-weight:700;padding:3px 10px;border-radius:999px;background:#2a170c;border:1px solid #754e2e;color:${color}">
+        ? '#8C6220'
+        : '#A63A32';
+  const bg =
+    st === 'connected'
+      ? '#E7F3E8'
+      : st === 'connecting' || st === 'reconnecting'
+        ? '#FAF0DA'
+        : '#FCEAE8';
+  return `<span id="lobby-conn-pill" style="display:inline-flex;align-items:center;gap:6px;font-size:.78rem;font-weight:700;padding:4px 11px;border-radius:999px;background:${bg};border:1.5px solid ${color};color:${color}">
     <i style="width:8px;height:8px;border-radius:50%;background:${color};display:inline-block"></i>${label}
   </span>`;
 }
@@ -101,7 +108,7 @@ export function refreshOnlineLobbyIfOpen(): void {
   if ($('lobby-conn-pill') && !$('m')?.hidden) {
     openOnlineLobby({
       queued: isQueuedOnline(),
-      roomCode: getActiveRoomCode() ?? undefined,
+      roomCode: getWaitingRoomCode() ?? undefined,
     });
   }
 }
@@ -135,8 +142,8 @@ export function openOnlineLobby(state?: { queued?: boolean; roomCode?: string })
   let actionArea = '';
   if (queued) {
     actionArea = `
-      <div style="background:#2b190d;border:2px solid var(--gold);border-radius:14px;padding:14px;text-align:center;margin:10px 0">
-        <div style="font-weight:700;color:var(--gold);margin-bottom:4px">Searching for an opponent...</div>
+      <div class="lobby-box">
+        <div style="font-weight:700;color:var(--pine-dk);margin-bottom:4px">Searching for an opponent...</div>
         <small style="color:var(--mu)">${onlinePrefs.mode === 'supreme' ? 'CHESSER SUPREME' : 'Classic Chesser'} · ${onlinePrefs.cdMs / 1000}s · ${onlinePrefs.ranked ? 'Ranked Elo' : 'Casual'}</small>
         <div class="row" style="justify-content:center;margin:10px 0 0">
           <button type="button" class="danger sm" data-ol="cancel">Cancel Search</button>
@@ -144,10 +151,10 @@ export function openOnlineLobby(state?: { queued?: boolean; roomCode?: string })
       </div>`;
   } else if (roomCode) {
     actionArea = `
-      <div style="background:#2b190d;border:2px solid var(--gold);border-radius:14px;padding:14px;text-align:center;margin:10px 0">
-        <small style="color:var(--mu);text-transform:uppercase;letter-spacing:.08em">Private Room Code</small>
-        <div id="waiting-room-code" style="font:400 2rem/1.1 Bungee,Impact,sans-serif;letter-spacing:.18em;color:#fff4da;margin:6px 0">${escHtml(roomCode)}</div>
-        <input type="text" id="invite-link-val" value="${escHtml(inviteUrl)}" readonly style="text-align:center;font-size:.78rem;opacity:.9">
+      <div class="lobby-box">
+        <small style="color:var(--mu);text-transform:uppercase;letter-spacing:.08em;font-weight:700">Private Room Code</small>
+        <div id="waiting-room-code" class="room-code-big">${escHtml(roomCode)}</div>
+        <input type="text" id="invite-link-val" value="${escHtml(inviteUrl)}" readonly style="text-align:center;font-size:.8rem">
         <div class="row" style="justify-content:center;margin:8px 0 0">
           <button type="button" class="pri sm" data-ol="copy-invite" data-code="${escHtml(roomCode)}">Copy Invite Link</button>
           <button type="button" class="danger sm" data-ol="cancel">Cancel Room</button>
@@ -156,7 +163,7 @@ export function openOnlineLobby(state?: { queued?: boolean; roomCode?: string })
   } else {
     actionArea = `
       <div class="row" style="margin:12px 0 8px">
-        <button type="button" class="pri" style="flex:1;padding:.85em 1.2em;font-family:Bungee,sans-serif;letter-spacing:.04em" data-ol="find">Find Match</button>
+        <button type="button" class="pri" style="flex:1;padding:.82em 1.2em;font-family:'Fraunces',Georgia,serif;font-size:1.05rem" data-ol="find">${pxIcon('swords')} Find Match</button>
       </div>
       <h3>Private Match &amp; Friends</h3>
       <div class="row" style="margin:6px 0">
@@ -170,9 +177,12 @@ export function openOnlineLobby(state?: { queued?: boolean; roomCode?: string })
   }
 
   modal(`
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px">
-      <h2 style="margin:0">Play Online</h2>
-      ${connBadgeHtml()}
+    <div class="modal-head">
+      <h2>${pxIcon('board')} Play Online</h2>
+      <div style="display:flex;align-items:center;gap:8px">
+        ${connBadgeHtml()}
+        <button type="button" class="ghost-btn close-x" data-a="close" aria-label="Close">×</button>
+      </div>
     </div>
     <h3>Game Mode</h3>
     <div class="row">${modeBtn('classic', 'Classic Chesser')}${modeBtn('supreme', 'CHESSER SUPREME')}</div>
@@ -181,21 +191,21 @@ export function openOnlineLobby(state?: { queued?: boolean; roomCode?: string })
     <h3>Match Type</h3>
     <div class="row">${rankedBtn(true, 'Ranked Elo')}${rankedBtn(false, 'Casual')}</div>
     ${actionArea}
-    <div style="border-top:1px solid #ffffff22;margin-top:14px;padding-top:10px">
-      <small style="color:var(--mu);display:block;margin-bottom:6px;text-transform:uppercase;letter-spacing:.06em">Offline Practice</small>
+    <div style="border-top:1.5px solid var(--ivory-line);margin-top:14px;padding-top:10px">
+      <small style="color:var(--mu);display:block;margin-bottom:6px;text-transform:uppercase;letter-spacing:.07em;font-weight:700">Offline Practice</small>
       <div class="row" style="margin:0">
         <button type="button" class="ghost-btn sm" style="flex:1" data-a="quick-local">Local 2P (Same Screen)</button>
         <button type="button" class="ghost-btn sm" style="flex:1" data-a="quick-ai">Play Against AI</button>
       </div>
     </div>
-    <div class="row" style="margin-top:14px">
+    <div class="row" style="margin-top:14px;justify-content:flex-end">
       <button type="button" class="ghost-btn sm" data-a="close">Close</button>
     </div>
   `);
 }
 
 /* ============================================================================
-   2. ACCOUNT / GUEST / GOOGLE AUTH MODAL
+   2. ACCOUNT / GUEST / GOOGLE AUTH MODAL (WITH INLINE USERNAME CHANGE)
    ============================================================================ */
 
 export async function openAccountModal(): Promise<void> {
@@ -204,20 +214,33 @@ export async function openAccountModal(): Promise<void> {
   const rankHtml = renderRankPillHtml(rating);
 
   modal(`
-    <h2>Account &amp; Sign In</h2>
-    <div style="display:flex;align-items:center;gap:12px;background:#2d1a0e;border:2px solid #7a5230;border-radius:14px;padding:12px;margin-bottom:14px">
-      <div style="width:52px;height:52px;border-radius:12px;overflow:hidden;border:2px solid var(--gold);flex-shrink:0">${avSvg(app.PROF.avatar, 48)}</div>
+    <div class="modal-head">
+      <h2>${pxIcon('profile')} Account &amp; Sign In</h2>
+      <button type="button" class="ghost-btn close-x" data-a="close" aria-label="Close">×</button>
+    </div>
+    <div class="ivory-card" style="display:flex;align-items:center;gap:12px">
+      <div style="width:52px;height:52px;border-radius:12px;overflow:hidden;border:2px solid var(--wood-dk);flex-shrink:0;background:#3E2616">${avSvg(app.PROF.avatar, 48)}</div>
       <div style="flex:1;min-width:0">
-        <div style="font-weight:700;font-size:1.05rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escHtml(app.PROF.name)}</div>
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:3px">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px">
           ${rankHtml}
-          <span style="font-size:.74rem;padding:2px 8px;border-radius:999px;background:${isGuest ? '#4a3319' : '#264d32'};color:${isGuest ? 'var(--gold)' : '#b8ffca'};border:1px solid #ffffff22;font-weight:700">${isGuest ? 'Guest Account' : 'Google Registered'}</span>
+          <span class="pill ${isGuest ? 'pill-wood' : 'pill-pine'}">${isGuest ? 'Guest Account' : 'Google Signed In'}</span>
         </div>
+        <label class="prof-label" for="acc-name">Username</label>
+        <div class="inline-name-row" style="margin-top:3px">
+          <input id="acc-name" type="text" maxlength="16" value="${escHtml(app.PROF.name)}" placeholder="Enter username">
+          <button type="button" class="pri sm" data-a="save-acc-name">Save</button>
+        </div>
+        <div class="prof-status" id="acc-save-status" aria-live="polite"></div>
       </div>
     </div>
     <div id="account-auth-body"><p style="color:var(--mu);font-size:.86rem">Checking sign-in options...</p></div>
-    <div class="row" style="margin-top:14px">
-      <button type="button" class="ghost-btn sm" data-a="profile">Edit Profile</button>
+    <div class="legal-links">
+      <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>
+      <span>·</span>
+      <a href="/terms" target="_blank" rel="noopener">Terms of Service</a>
+    </div>
+    <div class="row" style="margin-top:14px;justify-content:space-between">
+      <button type="button" class="ghost-btn sm" data-a="profile">Full Profile &amp; Avatars</button>
       <button type="button" class="pri sm" data-a="close">Done</button>
     </div>
   `);
@@ -228,26 +251,26 @@ export async function openAccountModal(): Promise<void> {
 
   const googleUrl = getGoogleAuthUrl(isGuest);
   const googleSection = googleEnabled
-    ? `<a href="${escHtml(googleUrl)}" style="text-decoration:none;display:block;margin-top:6px">
+    ? `<a href="${escHtml(googleUrl)}" style="text-decoration:none;display:block;margin-top:8px">
          <button type="button" class="pri" style="width:100%">${isGuest ? 'Upgrade Guest to Google Account' : 'Switch Google Account'}</button>
        </a>`
-    : `<div style="background:#2b190d;border:1px dashed #8a5e39;border-radius:10px;padding:10px;font-size:.82rem;color:var(--mu);margin-top:6px">
-         Google Sign-In activates automatically once Google OAuth keys are added to Render.
+    : `<div class="ivory-card" style="border-style:dashed;font-size:.82rem;color:var(--mu);margin-top:8px;margin-bottom:0">
+         Google Sign-In activates automatically once Google OAuth keys are configured on the server.
        </div>`;
 
   bodyEl.innerHTML = `
-    <div style="background:#3a2213;border:1px solid #754e2e;border-radius:12px;padding:12px;margin-bottom:10px">
-      <div style="font-weight:700;color:#fff4da;margin-bottom:3px">Option A — Continue as Guest</div>
-      <p style="font-size:.82rem;color:var(--mu);margin:0">Guest data is stored in this browser and may be lost if you clear browser data or switch devices.</p>
+    <div class="ivory-card">
+      <div style="font-weight:700;color:var(--ink);margin-bottom:3px">Option A — Continue as Guest</div>
+      <p style="font-size:.82rem;color:var(--mu);margin:0">Guest progress is stored in this browser and may be lost if you clear browser data or switch devices.</p>
     </div>
-    <div style="background:#3a2213;border:1px solid #754e2e;border-radius:12px;padding:12px">
-      <div style="font-weight:700;color:#fff4da;margin-bottom:3px">Option B — ${isGuest ? 'Upgrade Guest to Google Account' : 'Continue with Google'}</div>
-      <p style="font-size:.82rem;color:var(--mu);margin:0">${isGuest ? 'Links your Google account while preserving your username, avatar, Elo, and match stats.' : 'Your account is synced and protected with Google Sign-In.'}</p>
+    <div class="ivory-card is-accent">
+      <div style="font-weight:700;color:var(--ink);margin-bottom:3px">Option B — ${isGuest ? 'Upgrade Guest to Google Account' : 'Continue with Google'}</div>
+      <p style="font-size:.82rem;color:var(--mu);margin:0">${isGuest ? 'Links your Google account while keeping your username, avatar, Elo, and match history.' : 'Your account is synced and protected with Google Sign-In.'}</p>
       ${googleSection}
     </div>
     ${
       !isGuest
-        ? `<div class="row" style="margin-top:12px">
+        ? `<div class="row" style="margin-top:10px;margin-bottom:0">
              <button type="button" class="danger sm" data-ol="logout">Sign Out</button>
            </div>`
         : ''
@@ -307,7 +330,7 @@ export function renderMatchChatPanel(): void {
 
   const badge =
     matchChatCollapsed && matchChatUnread > 0
-      ? `<span style="background:var(--cap);color:#fff;border-radius:999px;padding:1px 7px;font-size:.72rem;font-weight:800;margin-left:6px">${matchChatUnread}</span>`
+      ? `<span style="background:var(--terra);color:#fff;border-radius:999px;padding:1px 7px;font-size:.72rem;font-weight:800;margin-left:6px">${matchChatUnread}</span>`
       : '';
 
   const header = `
@@ -328,9 +351,9 @@ export function renderMatchChatPanel(): void {
     ? matchChatMsgs
         .map((m) => {
           const isMe = m.id === app.PROF.id;
-          return `<div style="padding:4px 6px;border-radius:8px;background:${isMe ? '#54351e' : '#2d1a0e'};font-size:.82rem;margin-bottom:4px">
-            <div style="display:flex;justify-content:space-between;gap:6px;font-size:.72rem;color:var(--mu)">
-              <b style="color:${isMe ? 'var(--gold)' : '#fff4da'}">${escHtml(m.from)}</b>
+          return `<div class="chat-msg ${isMe ? 'is-me' : 'is-opp'}">
+            <div class="chat-msg-head">
+              <b>${escHtml(m.from)}</b>
               <span>${fmtClock(m.ts)}</span>
             </div>
             <div style="word-break:break-word">${escHtml(m.text)}</div>
@@ -349,7 +372,7 @@ export function renderMatchChatPanel(): void {
     <div id="chat-log" style="max-height:140px;overflow-y:auto;margin:8px 0 6px;padding-right:2px">${msgsHtml}</div>
     <div style="display:flex;gap:4px;margin-bottom:6px;flex-wrap:wrap">${emojiRow}</div>
     <div style="display:flex;gap:6px">
-      <input id="chat-in" type="text" maxlength="200" placeholder="Type message..." style="flex:1;margin:0;padding:.45em .65em;background:#2b180d;color:var(--cream);border:1px solid #7d5430;border-radius:8px;font:inherit;font-size:.84rem">
+      <input id="chat-in" type="text" maxlength="200" placeholder="Type message..." style="flex:1;margin:0;padding:.45em .65em;background:#FFFFFF;color:var(--ink);border:1.5px solid #9A795B;border-radius:8px;font:inherit;font-size:.84rem">
       <button type="button" class="pri sm" data-ol="chat-send" style="min-height:auto">Send</button>
     </div>`;
 
@@ -369,7 +392,7 @@ function renderDmThreadHtml(): string {
     .map((m) => {
       const isMe = m.fromId === app.PROF.id;
       return `<div style="display:flex;flex-direction:column;align-items:${isMe ? 'flex-end' : 'flex-start'};margin-bottom:6px">
-        <div style="max-width:85%;padding:6px 10px;border-radius:10px;background:${isMe ? '#6b4423' : '#2d1a0e'};border:1px solid ${isMe ? 'var(--gold)' : '#6e4829'};font-size:.85rem;word-break:break-word">${escHtml(m.text)}</div>
+        <div class="dm-bubble ${isMe ? 'is-me' : 'is-opp'}">${escHtml(m.text)}</div>
         <small style="color:var(--mu);font-size:.68rem;margin-top:2px">${fmtClock(m.ts)}</small>
       </div>`;
     })
@@ -386,11 +409,11 @@ export async function openDmModal(friendId: string, friendName: string): Promise
   ).join('');
 
   modal(`
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
-      <h2 style="margin:0;font-size:1.3rem">Chat · ${escHtml(friendName)}</h2>
+    <div class="modal-head">
+      <h2 style="font-size:1.3rem">Chat · ${escHtml(friendName)}</h2>
       <button type="button" class="danger sm" data-ol="block" data-target="${escHtml(friendId)}">Block</button>
     </div>
-    <div id="dm-log" style="max-height:240px;overflow-y:auto;background:#231309;border:1px solid #6e4829;border-radius:12px;padding:10px;margin-bottom:8px">
+    <div id="dm-log" class="dm-log">
       <div style="color:var(--mu);font-size:.82rem;text-align:center">Loading messages...</div>
     </div>
     <div style="display:flex;gap:4px;margin-bottom:8px;flex-wrap:wrap">${emojiRow}</div>
@@ -524,9 +547,9 @@ export async function sendFriendChallenge(friendId: string): Promise<void> {
 export function showIncomingInviteToast(inv: IncomingInvite): void {
   sfx('rdy', app.OPT.uiSfx);
   modal(`
-    <h2>Match Challenge!</h2>
-    <div style="display:flex;align-items:center;gap:12px;background:#2d1a0e;border:2px solid var(--gold);border-radius:14px;padding:12px;margin:10px 0">
-      <div style="width:48px;height:48px;border-radius:12px;overflow:hidden;border:2px solid var(--gold);flex-shrink:0">${avSvg(inv.fromAvatar, 44)}</div>
+    <h2>${pxIcon('swords')} Match Challenge!</h2>
+    <div class="ivory-card" style="display:flex;align-items:center;gap:12px;margin:10px 0">
+      <div style="width:48px;height:48px;border-radius:12px;overflow:hidden;border:2px solid var(--wood-dk);flex-shrink:0;background:#3E2616">${avSvg(inv.fromAvatar, 44)}</div>
       <div>
         <div style="font-weight:700;font-size:1.05rem">${escHtml(inv.fromName)}</div>
         <small style="color:var(--mu)">${inv.mode === 'supreme' ? 'CHESSER SUPREME' : 'Classic'} · ${inv.cdMs / 1000}s · ${inv.ranked ? 'Ranked' : 'Casual'}</small>
@@ -690,7 +713,7 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'cancel': {
-      sendCancelOnline();
+      leaveOnlineMatch();
       openOnlineLobby({ queued: false });
       break;
     }

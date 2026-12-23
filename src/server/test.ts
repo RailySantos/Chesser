@@ -823,6 +823,89 @@ async function runIntegration(): Promise<void> {
     const pongMsg = await SW2.next((m): m is Extract<ServerMsg, { t: 'pong' }> => m.t === 'pong');
     t('mp1: WebSocket ping/pong server clock sync works', pongMsg.ts === 12345 && pongMsg.serverNow > 0);
 
+    // 4b. Regression tests for Old-Match Persistence / Rematch / Reconnect bug fix
+    const r1 = await guest('RematchA');
+    const r2 = await guest('RematchB');
+    const RA = await conn(r1);
+    const RB = await conn(r2);
+    RA.send({ t: 'create', mode: 'classic', cdMs: 500, ranked: false });
+    const rmCreate = await RA.next((m): m is Extract<ServerMsg, { t: 'room' }> => m.t === 'room');
+    RB.send({ t: 'join', code: rmCreate.code });
+    const rmStartA = await RA.next((m): m is Extract<ServerMsg, { t: 'state' }> => m.t === 'state');
+    const rmStartB = await RB.next((m): m is Extract<ServerMsg, { t: 'state' }> => m.t === 'state');
+    const RW = rmStartA.you === 'w' ? RA : RB;
+    const RK = rmStartA.you === 'w' ? RB : RA;
+    RW.send({ t: 'move', from: 52, to: 36 });
+    const afterMv = await RW.next((m): m is Extract<ServerMsg, { t: 'state' }> => m.t === 'state' && m.hist.length === 1);
+    const seqBeforeEnd = afterMv.seq ?? 0;
+    RK.send({ t: 'resign' });
+    await RW.next((m): m is Extract<ServerMsg, { t: 'over' }> => m.t === 'over');
+    await RK.next((m): m is Extract<ServerMsg, { t: 'over' }> => m.t === 'over');
+    // Both request rematch: new match must have monotonic seq > prior seq AND fresh hist.length === 0!
+    RW.send({ t: 'rematch' });
+    RK.send({ t: 'rematch' });
+    const rematchState = await RW.next(
+      (m): m is Extract<ServerMsg, { t: 'state' }> => m.t === 'state' && m.status === 'play' && m.hist.length === 0
+    );
+    t(
+      'bugfix: rematch advances seq monotonically and delivers clean move-0 board',
+      (rematchState.seq ?? 0) > seqBeforeEnd && rematchState.hist.length === 0 && rematchState.status === 'play'
+    );
+    // Finish rematch, then reconnect: hello must NOT push back the old 'over' match!
+    RW.send({ t: 'resign' });
+    await RW.next((m): m is Extract<ServerMsg, { t: 'over' }> => m.t === 'over');
+    RW.ws.terminate();
+    await sleep(150);
+    const RW2 = await conn(rmStartA.you === 'w' ? r1 : r2);
+    let gotStaleOver = false;
+    RW2.ws.on('message', (raw) => {
+      const m = JSON.parse(raw.toString()) as ServerMsg;
+      if (m.t === 'state' && m.status === 'over') gotStaleOver = true;
+    });
+    await sleep(200);
+    t('bugfix: reconnect after finished match does NOT restore old ended board', !gotStaleOver);
+    // Creating a brand-new room right after finished match succeeds cleanly
+    RW2.send({ t: 'create', mode: 'classic', cdMs: 1000, ranked: false });
+    const newRoomAfterEnd = await RW2.next((m): m is Extract<ServerMsg, { t: 'room' }> => m.t === 'room');
+    t('bugfix: creating new room after finished match succeeds with new room code', newRoomAfterEnd.code !== rmCreate.code);
+    RW2.send({ t: 'cancel' });
+
+    // 4c. Phase 2 tests: /privacy, /terms, PATCH /api/profile username persistence, and stateless OAuth state
+    const privResp = await fetch(`${baseUrl}/privacy`);
+    const termsResp = await fetch(`${baseUrl}/terms`);
+    const privHtml = await privResp.text();
+    const termsHtml = await termsResp.text();
+    t(
+      'phase2: /privacy and /terms serve HTTP 200 legal pages',
+      privResp.status === 200 &&
+        termsResp.status === 200 &&
+        privHtml.includes('Privacy Policy') &&
+        termsHtml.includes('Terms of Service')
+    );
+
+    const renameResp = await fetch(`${baseUrl}/api/profile`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: g1.id, secret: g1.secret, name: 'WoodMaster' }),
+    });
+    const renameJson = (await renameResp.json()) as { id?: string; name?: string };
+    const renamedPub = (await (await fetch(`${baseUrl}/api/player/${g1.id}`)).json()) as { name?: string };
+    t(
+      'phase2: PATCH /api/profile updates and persists username',
+      renameResp.status === 200 &&
+        renameJson.id === g1.id &&
+        renameJson.name === 'WoodMaster' &&
+        renamedPub.name === 'WoodMaster'
+    );
+
+    const oauthState = AUTH.createOAuthStateToken(g1.id);
+    const verifiedState = AUTH.verifyOAuthStateToken(oauthState);
+    const tamperedState = AUTH.verifyOAuthStateToken(`${oauthState}x`);
+    t(
+      'phase2: stateless HMAC OAuth state token verifies and rejects tampering',
+      verifiedState !== null && verifiedState.upgradeGuestId === g1.id && tamperedState === null
+    );
+
     // 5. Auth foundation direct checks (HMAC sessions, logout, safe Guest-to-Google upgrade)
     const testDbFile = path.join(os.tmpdir(), 'chesser-auth-test.json');
     fs.rmSync(testDbFile, { force: true });
